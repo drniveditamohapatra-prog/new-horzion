@@ -1,0 +1,236 @@
+export type GameScreen =
+  | 'TITLE_MENU'
+  | 'WORLD_MAP'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'STORY_CUTSCENE'
+  | 'STAGE_CLEAR'
+  | 'GAME_OVER'
+  | 'UPGRADES'
+  | 'CODEX'
+  | 'SPEED_RACE';
+
+export type WorldId = 1 | 2 | 3 | 4 | 5;
+
+export type StageType = 'MAIN' | 'SECRET' | 'BOSS';
+
+export type SpeakerId = 'kai' | 'mira' | 'rook' | 'nyx' | 'vorax';
+
+export interface DialogueLine {
+  speaker: SpeakerId;
+  name: string;
+  role: string;
+  text: string;
+}
+
+export interface PlatformDef {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind?: 'solid' | 'oneway' | 'boost' | 'crumble' | 'bounce' | 'updraft' | 'barrier' | 'lowgrav';
+  moveX?: number;
+  moveY?: number;
+  speed?: number;
+}
+
+export interface HazardDef {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: 'spikes' | 'lava' | 'laser' | 'void';
+  cycleMs?: number;
+}
+
+export interface CollectibleDef {
+  id: string;
+  x: number;
+  y: number;
+  kind: 'shard' | 'key' | 'memory';
+  memoryId?: string;
+}
+
+export interface EnemyDef {
+  id: string;
+  x: number;
+  y: number;
+  kind: 'stalker' | 'drone' | 'sentinel';
+  patrolWidth?: number;
+}
+
+export interface BossDef {
+  id: string;
+  name: string;
+  title: string;
+  x: number;
+  y: number;
+  maxHp: number;
+  archetype: 'forest_guardian' | 'crystal_golem' | 'mecha_titan' | 'ember_beast' | 'vorax';
+}
+
+export interface CheckpointDef {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export interface StageDef {
+  id: string;
+  worldId: WorldId;
+  order: number;
+  type: StageType;
+  name: string;
+  subtitle: string;
+  parTimeSec: number;
+  width: number;
+  height: number;
+  spawn: { x: number; y: number };
+  goal: { x: number; y: number };
+  platforms: PlatformDef[];
+  hazards: HazardDef[];
+  collectibles: CollectibleDef[];
+  enemies: EnemyDef[];
+  checkpoints: CheckpointDef[];
+  boss?: BossDef;
+  introDialogue?: DialogueLine[];
+  outroDialogue?: DialogueLine[];
+  unlockKeysRequired?: number;
+}
+
+export interface WorldTheme {
+  id: WorldId;
+  name: string;
+  subtitle: string;
+  mechanicLabel: string;
+  challengeFocus: string;
+  skyTop: string;
+  skyBottom: string;
+  restoredSkyTop: string;
+  restoredSkyBottom: string;
+  groundFill: string;
+  groundTop: string;
+  accentColor: string;
+  parallaxFar: string;
+  parallaxNear: string;
+  actTitle: string;
+}
+
+export interface SkillNode {
+  id: string;
+  branch: 'velocity' | 'aether' | 'survival';
+  name: string;
+  description: string;
+  maxLevel: number;
+  costs: number[];
+  statSummary: (level: number) => string;
+}
+
+export interface OutfitDef {
+  id: string;
+  name: string;
+  description: string;
+  costStarTokens: number;
+  unlockHint: string;
+  primaryColor: string;
+  scarfColor: string;
+  glowColor: string;
+}
+
+export interface MemoryFragmentDef {
+  id: string;
+  worldId: WorldId;
+  title: string;
+  speaker: string;
+  excerpt: string;
+}
+
+export interface MissionDef {
+  id: string;
+  period: 'daily' | 'weekly';
+  title: string;
+  target: number;
+  rewardShards: number;
+  rewardTokens: number;
+  metric: 'shards_collected' | 'enemies_defeated' | 'stages_cleared' | 'keys_found' | 'bosses_defeated' | 'no_damage_clears';
+}
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  description: string;
+  points: number;
+  rewardTokens: number;
+}
+
+export interface GhostFrame {
+  t: number; // ms elapsed
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  dashing: boolean;
+}
+
+export interface GhostRecord {
+  stageId: string;
+  runnerName: string;
+  timeMs: number;
+  frames: GhostFrame[];
+  recordedAt: string;
+}
+
+export type ControlPreset = 'standard' | 'wasd_jkl';
+
+export interface GameSettings {
+  muted: boolean;
+  reducedShake: boolean;
+  showTouchControls: boolean;
+  controlPreset: ControlPreset;
+}
+
+export interface PlayerSave {
+  aetherShards: number;
+  starTokens: number;
+  achievementPoints: number;
+  xp: number;
+  level: number;
+  selectedOutfit: string;
+  unlockedOutfits: string[];
+  skills: Record<string, number>;
+  completedStages: Record<
+    string,
+    {
+      bestTimeMs: number;
+      shardsCollected: number;
+      noDamage: boolean;
+      clearedAt: string;
+    }
+  >;
+  restoredWorlds: WorldId[];
+  collectedKeys: string[];
+  collectedMemories: string[];
+  unlockedAchievements: string[];
+  missionProgress: Record<string, number>;
+  claimedMissions: string[];
+  finalChoice: 'restore_balance' | 'seal_cores' | null;
+  ghosts: Record<string, GhostRecord>;
+  settings: GameSettings;
+}
+
+export interface StageRunSummary {
+  stageId: string;
+  stageName: string;
+  worldId: WorldId;
+  timeMs: number;
+  parTimeMs: number;
+  shardsCollected: number;
+  totalShards: number;
+  enemiesDefeated: number;
+  keysFound: string[];
+  memoriesFound: string[];
+  damageTaken: number;
+  xpEarned: number;
+  isNewRecord: boolean;
+  worldJustRestored: boolean;
+  isFinalBoss: boolean;
+}

@@ -1,0 +1,869 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowRight, Play, RotateCcw } from 'lucide-react';
+import { CodexView } from './components/CodexView';
+import { GameCanvas } from './components/GameCanvas';
+import { CharacterPortrait, TITLE_HERO_IMAGE } from './components/Portraits';
+import { SpeedRaceView } from './components/SpeedRaceView';
+import { UpgradesView } from './components/UpgradesView';
+import { WorldMapView } from './components/WorldMapView';
+import {
+  ACHIEVEMENTS,
+  loadSave,
+  MISSIONS,
+  OUTFITS,
+  persistSave,
+  resetSave,
+  SKILL_TREE,
+} from './game/progression';
+import { sound } from './game/sound';
+import {
+  DialogueLine,
+  GameScreen,
+  GhostRecord,
+  PlayerSave,
+  StageDef,
+  StageRunSummary,
+} from './game/types';
+import { getChampionGhost, STAGES } from './game/worldData';
+
+export default function App() {
+  const [save, setSave] = useState<PlayerSave>(() => loadSave());
+  const [screen, setScreen] = useState<GameScreen>('TITLE_MENU');
+  const [activeStage, setActiveStage] = useState<StageDef>(STAGES[0]);
+  const [isSpeedRace, setIsSpeedRace] = useState(false);
+  const [raceGhost, setRaceGhost] = useState<GhostRecord | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+
+  // Story dialogue state
+  const [dialogueQueue, setDialogueQueue] = useState<DialogueLine[]>([]);
+  const [dialogueIndex, setDialogueIndex] = useState(0);
+  const [afterDialogueScreen, setAfterDialogueScreen] = useState<GameScreen>('PLAYING');
+  const [lastSummary, setLastSummary] = useState<StageRunSummary | null>(null);
+  const [newlyUnlockedAchs, setNewlyUnlockedAchs] = useState<string[]>([]);
+
+  useEffect(() => {
+    sound.setMuted(save.settings.muted);
+    persistSave(save);
+  }, [save]);
+
+  const getNextCampaignStage = useCallback((): StageDef => {
+    const next = STAGES.find(
+      (s) => s.type !== 'SECRET' && !save.completedStages[s.id]
+    );
+    return next || STAGES[0];
+  }, [save.completedStages]);
+
+  const getNextPlayableStage = useCallback(
+    (current: StageDef): StageDef | null => {
+      if (isSpeedRace) {
+        const raceStages = STAGES.filter((s) => s.type === 'MAIN');
+        const idx = raceStages.findIndex((s) => s.id === current.id);
+        return idx >= 0 && idx + 1 < raceStages.length ? raceStages[idx + 1] : null;
+      }
+
+      const idx = STAGES.findIndex((s) => s.id === current.id);
+      if (idx < 0) return null;
+
+      for (let i = idx + 1; i < STAGES.length; i++) {
+        const candidate = STAGES[i];
+        const worldUnlocked =
+          candidate.worldId === 1 ||
+          Boolean(save.completedStages[`w${candidate.worldId - 1}_boss`]);
+        if (!worldUnlocked) continue;
+
+        if (candidate.type === 'MAIN') return candidate;
+        if (
+          candidate.type === 'SECRET' &&
+          save.collectedKeys.length >= (candidate.unlockKeysRequired || 1)
+        ) {
+          return candidate;
+        }
+        if (
+          candidate.type === 'BOSS' &&
+          Boolean(save.completedStages[`w${candidate.worldId}_main`])
+        ) {
+          return candidate;
+        }
+      }
+      return null;
+    },
+    [isSpeedRace, save.collectedKeys.length, save.completedStages]
+  );
+
+  const launchStage = useCallback(
+    (stage: StageDef, speedRace = false, ghost: GhostRecord | null = null) => {
+      sound.uiClick();
+      setActiveStage(stage);
+      setIsSpeedRace(speedRace);
+      setRaceGhost(ghost);
+      setPaused(false);
+      setLastSummary(null);
+      setNewlyUnlockedAchs([]);
+
+      const hasCleared = Boolean(save.completedStages[stage.id]);
+      if (!speedRace && !hasCleared && stage.introDialogue && stage.introDialogue.length > 0) {
+        setDialogueQueue(stage.introDialogue);
+        setDialogueIndex(0);
+        setAfterDialogueScreen('PLAYING');
+        setScreen('STORY_CUTSCENE');
+      } else {
+        setScreen('PLAYING');
+      }
+    },
+    [save.completedStages]
+  );
+
+  const handleStageClear = useCallback(
+    (summary: StageRunSummary, recordedGhost: GhostRecord) => {
+      setLastSummary(summary);
+
+      setSave((prev) => {
+        const next: PlayerSave = {
+          ...prev,
+          completedStages: { ...prev.completedStages },
+          restoredWorlds: [...prev.restoredWorlds],
+          collectedKeys: [...prev.collectedKeys],
+          collectedMemories: [...prev.collectedMemories],
+          unlockedAchievements: [...prev.unlockedAchievements],
+          missionProgress: { ...prev.missionProgress },
+          ghosts: { ...prev.ghosts },
+        };
+
+        // Award shards & XP
+        next.aetherShards += summary.shardsCollected;
+        next.xp += summary.xpEarned;
+        next.level = 1 + Math.floor(next.xp / 250);
+
+        // Save stage best record
+        const existing = next.completedStages[summary.stageId];
+        next.completedStages[summary.stageId] = {
+          bestTimeMs: existing ? Math.min(existing.bestTimeMs, summary.timeMs) : summary.timeMs,
+          shardsCollected: existing
+            ? Math.max(existing.shardsCollected, summary.shardsCollected)
+            : summary.shardsCollected,
+          noDamage: Boolean(existing?.noDamage || summary.damageTaken === 0),
+          clearedAt: new Date().toISOString(),
+        };
+
+        // Save personal best ghost
+        if (!next.ghosts[summary.stageId] || summary.timeMs < next.ghosts[summary.stageId].timeMs) {
+          next.ghosts[summary.stageId] = recordedGhost;
+        }
+
+        // World restored check
+        if (summary.worldJustRestored && !next.restoredWorlds.includes(summary.worldId)) {
+          next.restoredWorlds.push(summary.worldId);
+        }
+
+        // Collect keys & memories uniquely
+        for (const k of summary.keysFound) {
+          if (!next.collectedKeys.includes(k)) next.collectedKeys.push(k);
+        }
+        for (const m of summary.memoriesFound) {
+          if (!next.collectedMemories.includes(m)) next.collectedMemories.push(m);
+        }
+
+        // Mission progress updates
+        next.missionProgress.shards_collected =
+          (next.missionProgress.shards_collected || 0) + summary.shardsCollected;
+        next.missionProgress.enemies_defeated =
+          (next.missionProgress.enemies_defeated || 0) + summary.enemiesDefeated;
+        next.missionProgress.stages_cleared =
+          (next.missionProgress.stages_cleared || 0) + 1;
+        next.missionProgress.keys_found =
+          (next.missionProgress.keys_found || 0) + summary.keysFound.length;
+        if (activeStage.type === 'BOSS') {
+          next.missionProgress.bosses_defeated =
+            (next.missionProgress.bosses_defeated || 0) + 1;
+        }
+        if (summary.damageTaken === 0) {
+          next.missionProgress.no_damage_clears =
+            (next.missionProgress.no_damage_clears || 0) + 1;
+        }
+
+        // Achievement checks
+        const unlockedNow: string[] = [];
+        const tryUnlock = (achId: string, cond: boolean) => {
+          if (cond && !next.unlockedAchievements.includes(achId)) {
+            const def = ACHIEVEMENTS.find((a) => a.id === achId);
+            if (def) {
+              next.unlockedAchievements.push(achId);
+              next.achievementPoints += def.points;
+              next.starTokens += def.rewardTokens;
+              unlockedNow.push(def.title);
+            }
+          }
+        };
+
+        tryUnlock('ach_first_step', Object.keys(next.completedStages).length >= 1);
+        tryUnlock('ach_valley_restored', next.restoredWorlds.includes(1));
+        tryUnlock('ach_key_hunter', next.collectedKeys.length >= 3);
+        tryUnlock('ach_speed_demon', summary.timeMs <= summary.parTimeMs);
+        tryUnlock('ach_lore_keeper', next.collectedMemories.length >= 3);
+        tryUnlock('ach_new_horizon', summary.stageId === 'w5_boss');
+
+        setNewlyUnlockedAchs(unlockedNow);
+        return next;
+      });
+
+      if (!isSpeedRace && activeStage.outroDialogue && activeStage.outroDialogue.length > 0) {
+        setDialogueQueue(activeStage.outroDialogue);
+        setDialogueIndex(0);
+        setAfterDialogueScreen('STAGE_CLEAR');
+        setScreen('STORY_CUTSCENE');
+      } else {
+        setScreen('STAGE_CLEAR');
+      }
+    },
+    [activeStage, isSpeedRace]
+  );
+
+  const handleUpgradeSkill = (skillId: string) => {
+    const node = SKILL_TREE.find((s) => s.id === skillId);
+    if (!node) return;
+    setSave((prev) => {
+      const cur = prev.skills[skillId] || 0;
+      if (cur >= node.maxLevel) return prev;
+      const cost = node.costs[cur];
+      if (prev.aetherShards < cost) return prev;
+      sound.rareCollectible();
+      return {
+        ...prev,
+        aetherShards: prev.aetherShards - cost,
+        skills: { ...prev.skills, [skillId]: cur + 1 },
+      };
+    });
+  };
+
+  const handleOutfitAction = (outfitId: string) => {
+    const outfit = OUTFITS.find((o) => o.id === outfitId);
+    if (!outfit) return;
+    setSave((prev) => {
+      if (prev.unlockedOutfits.includes(outfitId)) {
+        sound.uiClick();
+        return { ...prev, selectedOutfit: outfitId };
+      }
+      if (prev.starTokens < outfit.costStarTokens) return prev;
+      sound.rareCollectible();
+      return {
+        ...prev,
+        starTokens: prev.starTokens - outfit.costStarTokens,
+        unlockedOutfits: [...prev.unlockedOutfits, outfitId],
+        selectedOutfit: outfitId,
+      };
+    });
+  };
+
+  const handleClaimMission = (missionId: string) => {
+    const m = MISSIONS.find((x) => x.id === missionId);
+    if (!m) return;
+    setSave((prev) => {
+      if (prev.claimedMissions.includes(missionId)) return prev;
+      if ((prev.missionProgress[m.metric] || 0) < m.target) return prev;
+      sound.rareCollectible();
+      return {
+        ...prev,
+        aetherShards: prev.aetherShards + m.rewardShards,
+        starTokens: prev.starTokens + m.rewardTokens,
+        claimedMissions: [...prev.claimedMissions, missionId],
+      };
+    });
+  };
+
+  const handleAdvanceDialogue = () => {
+    sound.uiClick();
+    if (dialogueIndex + 1 < dialogueQueue.length) {
+      setDialogueIndex((i) => i + 1);
+    } else {
+      setScreen(afterDialogueScreen);
+    }
+  };
+
+  const inGameplay = screen === 'PLAYING' || screen === 'PAUSED' || screen === 'GAME_OVER' || screen === 'STAGE_CLEAR' || screen === 'STORY_CUTSCENE';
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+      {/* Clean 3-Zone Top Bar Contract (shown in menu/hub views) */}
+      {!inGameplay && (
+        <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800/80">
+          <div className="max-w-[1200px] mx-auto px-6 py-4 flex items-center justify-between gap-8">
+            <button
+              type="button"
+              onClick={() => setScreen('TITLE_MENU')}
+              className="text-lg font-display font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-amber-300 transition-colors"
+            >
+              Project New Horizon
+            </button>
+
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+              <button
+                type="button"
+                onClick={() => setScreen('WORLD_MAP')}
+                className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  screen === 'WORLD_MAP' ? 'text-amber-400 underline underline-offset-8' : ''
+                }`}
+              >
+                World Map
+              </button>
+              <button
+                type="button"
+                onClick={() => setScreen('UPGRADES')}
+                className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  screen === 'UPGRADES' ? 'text-amber-400 underline underline-offset-8' : ''
+                }`}
+              >
+                Upgrades
+              </button>
+              <button
+                type="button"
+                onClick={() => setScreen('SPEED_RACE')}
+                className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  screen === 'SPEED_RACE' ? 'text-amber-400 underline underline-offset-8' : ''
+                }`}
+              >
+                Speed Race
+              </button>
+              <button
+                type="button"
+                onClick={() => setScreen('CODEX')}
+                className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  screen === 'CODEX' ? 'text-amber-400 underline underline-offset-8' : ''
+                }`}
+              >
+                Codex
+              </button>
+            </nav>
+
+            <div className="shrink-0">
+              <button
+                type="button"
+                onClick={() => launchStage(getNextCampaignStage(), false)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                {Object.keys(save.completedStages).length > 0 ? 'Continue' : 'Play Now'}
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile Nav Row */}
+          <div className="md:hidden flex items-center gap-4 px-6 pb-3 overflow-x-auto text-xs font-medium text-slate-300">
+            <button type="button" onClick={() => setScreen('WORLD_MAP')} className="whitespace-nowrap shrink-0">
+              World Map
+            </button>
+            <button type="button" onClick={() => setScreen('UPGRADES')} className="whitespace-nowrap shrink-0">
+              Upgrades
+            </button>
+            <button type="button" onClick={() => setScreen('SPEED_RACE')} className="whitespace-nowrap shrink-0">
+              Speed Race
+            </button>
+            <button type="button" onClick={() => setScreen('CODEX')} className="whitespace-nowrap shrink-0">
+              Codex
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* TITLE MENU */}
+      {screen === 'TITLE_MENU' && (
+        <main className="flex-1">
+          <section className="relative overflow-hidden border-b border-slate-800/80">
+            <div className="max-w-[1200px] mx-auto px-6 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
+              <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+                <p className="text-xs font-medium text-amber-400">
+                  Aetheria · Five Worlds · Fifteen Stages
+                </p>
+                <h1 className="text-4xl sm:text-5xl font-display font-bold text-white tracking-tight leading-[1.08]">
+                  Every run makes you faster. Save Aetheria.
+                </h1>
+                <p className="text-base text-slate-300 leading-relaxed max-w-xl">
+                  Guide Kai across floating forests, crystal sanctums, maglev spires, volcanic calderas, and the Void Citadel. Recover all five Aether Cores before Vorax locks the world in stillness.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-4 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => launchStage(getNextCampaignStage(), false)}
+                    className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    {Object.keys(save.completedStages).length > 0
+                      ? 'Continue Campaign'
+                      : 'Start Adventure'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScreen('WORLD_MAP')}
+                    className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-medium text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Explore World Map
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="pt-4 flex flex-wrap items-center gap-6 text-xs text-slate-400">
+                  <span>
+                    Worlds Restored:{' '}
+                    <strong className="font-mono tabular-nums text-slate-200">
+                      {save.restoredWorlds.length}/5
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Aether Shards:{' '}
+                    <strong className="font-mono tabular-nums text-sky-300">
+                      {save.aetherShards}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Kai Level:{' '}
+                    <strong className="font-mono tabular-nums text-emerald-300">
+                      {save.level}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 min-h-[300px]">
+                {!heroImgFailed ? (
+                  <img
+                    src={TITLE_HERO_IMAGE}
+                    alt="Kai leaping across mossy viaducts toward an Aether Core monolith"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-emerald-950 via-slate-900 to-amber-950 flex items-center justify-center p-8 text-center">
+                    <p className="font-display text-2xl font-bold text-amber-200">
+                      Project New Horizon: Aetheria
+                    </p>
+                  </div>
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent pointer-events-none" />
+                <div className="absolute bottom-4 left-5 right-5 flex items-center justify-between text-xs text-slate-200">
+                  <span>Verdant Valley Viaduct</span>
+                  <span className="font-mono text-amber-300">Act 1: The Beginning</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 4-Column Signature Abilities Strip */}
+          <section className="max-w-[1200px] mx-auto px-6 py-10">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-1.5">
+                <p className="text-xs font-mono text-amber-400">Shift / K</p>
+                <h2 className="text-base font-display font-semibold text-white">
+                  Velocity Dash
+                </h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Burst forward through hazards and shatter cracked barriers while preserving momentum.
+                </p>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-1.5">
+                <p className="text-xs font-mono text-emerald-400">Space (x2 / Hold)</p>
+                <h2 className="text-base font-display font-semibold text-white">
+                  Aether Jump & Air Boost
+                </h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Chain double jumps and hold midair to activate Aether glide thrusters over wide chasms.
+                </p>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-1.5">
+                <p className="text-xs font-mono text-sky-400">X / J</p>
+                <h2 className="text-base font-display font-semibold text-white">
+                  Energy Spin
+                </h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Strike corrupted sentinels, bounce off aerial foes, and deflect incoming bolts back at bosses.
+                </p>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-1.5">
+                <p className="text-xs font-mono text-purple-400">Z / L (At 100%)</p>
+                <h2 className="text-base font-display font-semibold text-white">
+                  Aether Surge
+                </h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Unleash a radial shockwave and enter Overdrive for peak speed and rapid dash recharge.
+                </p>
+              </div>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {screen === 'WORLD_MAP' && (
+        <main className="flex-1">
+          <WorldMapView
+            save={save}
+            onStartStage={(stage, speed) => launchStage(stage, Boolean(speed), null)}
+            onClaimMission={handleClaimMission}
+          />
+        </main>
+      )}
+
+      {screen === 'UPGRADES' && (
+        <main className="flex-1">
+          <UpgradesView
+            save={save}
+            onUpgradeSkill={handleUpgradeSkill}
+            onUnlockOrSelectOutfit={handleOutfitAction}
+            onUpdateSettings={(patch) =>
+              setSave((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, ...patch },
+              }))
+            }
+            onResetProgress={() => {
+              sound.uiClick();
+              setSave(resetSave());
+            }}
+          />
+        </main>
+      )}
+
+      {screen === 'SPEED_RACE' && (
+        <main className="flex-1">
+          <SpeedRaceView
+            save={save}
+            onStartRace={(stage, ghost) => launchStage(stage, true, ghost)}
+          />
+        </main>
+      )}
+
+      {screen === 'CODEX' && (
+        <main className="flex-1">
+          <CodexView save={save} />
+        </main>
+      )}
+
+      {/* ACTIVE GAMEPLAY CANVAS */}
+      {(screen === 'PLAYING' || screen === 'PAUSED') && (
+        <main className="flex-1 flex flex-col justify-center relative">
+          <div className="max-w-[1160px] w-full mx-auto px-6 pt-3 flex items-center justify-between text-xs text-slate-400">
+            <span>
+              World {activeStage.worldId} · {activeStage.name}
+              {isSpeedRace && raceGhost ? ` · Racing ${raceGhost.runnerName}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPaused(false);
+                setScreen('WORLD_MAP');
+              }}
+              className="hover:text-white transition-colors"
+            >
+              Exit to World Map
+            </button>
+          </div>
+
+          <GameCanvas
+            stage={activeStage}
+            save={save}
+            isSpeedRace={isSpeedRace}
+            raceGhost={raceGhost}
+            paused={paused}
+            onTogglePause={() => setPaused((p) => !p)}
+            onToggleMute={() =>
+              setSave((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, muted: !prev.settings.muted },
+              }))
+            }
+            onStageClear={handleStageClear}
+            onGameOver={() => setScreen('GAME_OVER')}
+          />
+
+          {paused && (
+            <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-6">
+              <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5 text-center">
+                <div>
+                  <p className="text-xs text-slate-400">{activeStage.name}</p>
+                  <h2 className="text-2xl font-display font-bold text-white">Game Paused</h2>
+                </div>
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPaused(false)}
+                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm"
+                  >
+                    Resume
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => launchStage(activeStage, isSpeedRace, raceGhost)}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-sm"
+                  >
+                    Restart Stage
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaused(false);
+                      setScreen('WORLD_MAP');
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-medium text-sm"
+                  >
+                    Return to World Map
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* STORY CUTSCENE */}
+      {screen === 'STORY_CUTSCENE' && dialogueQueue[dialogueIndex] && (
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>{activeStage.name}</span>
+              <span className="font-mono tabular-nums">
+                {dialogueIndex + 1}/{dialogueQueue.length}
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-start gap-5">
+              <CharacterPortrait
+                speaker={dialogueQueue[dialogueIndex].speaker}
+                alt={dialogueQueue[dialogueIndex].name}
+                className="w-24 h-24"
+              />
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-amber-400">
+                    {dialogueQueue[dialogueIndex].name}
+                  </span>
+                  <span className="text-slate-500" aria-hidden="true">·</span>
+                  <span className="text-slate-400">{dialogueQueue[dialogueIndex].role}</span>
+                </div>
+                <p className="text-base sm:text-lg text-slate-100 leading-relaxed">
+                  “{dialogueQueue[dialogueIndex].text}”
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setScreen(afterDialogueScreen)}
+                className="text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors"
+              >
+                Skip Cutscene
+              </button>
+              <button
+                type="button"
+                onClick={handleAdvanceDialogue}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold transition-colors"
+              >
+                {dialogueIndex + 1 < dialogueQueue.length ? 'Continue' : 'Proceed'}
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {/* STAGE CLEAR & ACT 5 FINAL DECISION */}
+      {screen === 'STAGE_CLEAR' && lastSummary && (
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-xl bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-emerald-400">
+                {lastSummary.worldJustRestored
+                  ? 'World Aether Core Restored'
+                  : lastSummary.isNewRecord
+                    ? 'New Personal Best Time'
+                    : 'Stage Complete'}
+              </p>
+              <h2 className="text-3xl font-display font-bold text-white">
+                {lastSummary.stageName}
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-slate-800">
+              <div>
+                <p className="text-xs text-slate-400">Clear Time</p>
+                <p className="text-lg font-mono tabular-nums font-semibold text-white">
+                  {(lastSummary.timeMs / 1000).toFixed(2)}s
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Shards</p>
+                <p className="text-lg font-mono tabular-nums font-semibold text-sky-300">
+                  +{lastSummary.shardsCollected}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">XP Earned</p>
+                <p className="text-lg font-mono tabular-nums font-semibold text-emerald-300">
+                  +{lastSummary.xpEarned}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Damage Taken</p>
+                <p className="text-lg font-mono tabular-nums font-semibold text-slate-200">
+                  {lastSummary.damageTaken}
+                </p>
+              </div>
+            </div>
+
+            {newlyUnlockedAchs.length > 0 && (
+              <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-4 py-3 text-xs text-emerald-200">
+                Achievement Unlocked: <strong>{newlyUnlockedAchs.join(', ')}</strong>
+              </div>
+            )}
+
+            {/* Act 5 Final Decision after defeating Vorax */}
+            {lastSummary.isFinalBoss && !save.finalChoice && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
+                <p className="text-xs font-medium text-amber-400">
+                  Act 5: The Final Decision
+                </p>
+                <p className="text-sm text-slate-300">
+                  Vorax kneels before the Nexus. How will Kai restore the five Aether Cores?
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSave((prev) => ({ ...prev, finalChoice: 'restore_balance' }))
+                    }
+                    className="p-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-left space-y-1"
+                  >
+                    <p className="text-xs font-semibold text-emerald-300">
+                      Restore Living Balance
+                    </p>
+                    <p className="text-xs text-slate-300">
+                      Return the Cores freely to each region and rebuild Aetheria together.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSave((prev) => ({ ...prev, finalChoice: 'seal_cores' }))
+                    }
+                    className="p-3 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-left space-y-1"
+                  >
+                    <p className="text-xs font-semibold text-purple-300">
+                      Seal the Nexus
+                    </p>
+                    <p className="text-xs text-slate-300">
+                      Bind the Cores with Kai’s own spark so no entity can corrupt them again.
+                    </p>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {lastSummary.isFinalBoss && save.finalChoice && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 text-sm text-slate-200">
+                {save.finalChoice === 'restore_balance'
+                  ? 'You released the five Cores back into the winds of Aetheria. Even Vorax watches in quiet wonder as the Void Citadel begins to bloom.'
+                  : 'You anchored the five Cores inside the Nexus, standing as Aetheria’s new protector alongside Mira, Rook, and Nyx.'}
+              </div>
+            )}
+
+            {(() => {
+              const nextStage = getNextPlayableStage(activeStage);
+              return (
+                <div className="space-y-3 pt-2">
+                  {nextStage && (
+                    <p className="text-xs text-slate-400">
+                      Up Next: <span className="text-slate-200 font-medium">{nextStage.name}</span>
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => launchStage(activeStage, isSpeedRace, raceGhost)}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium whitespace-nowrap shrink-0"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        Play Again
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScreen('UPGRADES')}
+                        className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 text-sm font-medium whitespace-nowrap shrink-0"
+                      >
+                        Upgrades
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setScreen('WORLD_MAP')}
+                        className={`px-4 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 ${
+                          nextStage
+                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold'
+                        }`}
+                      >
+                        World Map
+                      </button>
+                      {nextStage && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            launchStage(
+                              nextStage,
+                              isSpeedRace,
+                              isSpeedRace ? getChampionGhost(nextStage) : null
+                            )
+                          }
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold whitespace-nowrap shrink-0"
+                        >
+                          Next Level
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </main>
+      )}
+
+      {/* GAME OVER */}
+      {screen === 'GAME_OVER' && (
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-7 text-center space-y-5">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-rose-400">{activeStage.name}</p>
+              <h2 className="text-3xl font-display font-bold text-white">Kai Fell in Battle</h2>
+              <p className="text-sm text-slate-400">
+                Every run sharpens your timing. Upgrade Kai’s Vitality or jump straight back in.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => launchStage(activeStage, isSpeedRace, raceGhost)}
+                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Try Again
+              </button>
+              <button
+                type="button"
+                onClick={() => setScreen('WORLD_MAP')}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium"
+              >
+                World Map
+              </button>
+            </div>
+          </div>
+        </main>
+      )}
+    </div>
+  );
+}
