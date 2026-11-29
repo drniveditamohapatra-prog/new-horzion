@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Lock, Play, Check, Trophy } from 'lucide-react';
+import { Box, Lock, Play, Check, Trophy } from 'lucide-react';
 import { MISSIONS } from '../game/progression';
-import { PlayerSave, StageDef, WorldId } from '../game/types';
+import { PlayerSave, RenderMode, StageDef, WorldId } from '../game/types';
 import { getWorldStages, WORLD_THEMES } from '../game/worldData';
 
 interface WorldMapViewProps {
   save: PlayerSave;
   onStartStage: (stage: StageDef, speedRace?: boolean) => void;
   onClaimMission: (missionId: string) => void;
+  onChangeRenderMode: (mode: RenderMode) => void;
 }
 
 const WORLD_IDS: WorldId[] = [1, 2, 3, 4, 5];
@@ -16,6 +17,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   save,
   onStartStage,
   onClaimMission,
+  onChangeRenderMode,
 }) => {
   const [selectedWorld, setSelectedWorld] = useState<WorldId>(() => {
     const firstUnrestored = WORLD_IDS.find((id) => !save.restoredWorlds.includes(id));
@@ -106,11 +108,38 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 </div>
                 <h2 className="text-2xl font-display font-bold text-white">{theme.name}</h2>
               </div>
-              {!isWorldUnlocked(selectedWorld) && (
-                <span className="text-xs text-amber-400 font-medium">
-                  Defeat World {selectedWorld - 1} Boss to unlock
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-3">
+                {!isWorldUnlocked(selectedWorld) && (
+                  <span className="text-xs text-amber-400 font-medium">
+                    Defeat World {selectedWorld - 1} Boss to unlock
+                  </span>
+                )}
+                <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => onChangeRenderMode('2d')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      save.settings.renderMode !== '3d'
+                        ? 'bg-slate-800 text-white font-semibold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    2D
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeRenderMode('3d')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      save.settings.renderMode === '3d'
+                        ? 'bg-sky-500 text-slate-950 font-semibold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Box className="w-3.5 h-3.5" />
+                    3D
+                  </button>
+                </div>
+              </div>
             </div>
             <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">
               {theme.subtitle}. {theme.challengeFocus}

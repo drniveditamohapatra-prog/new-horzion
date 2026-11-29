@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, Play, RotateCcw } from 'lucide-react';
+import { ArrowRight, Box, Film, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { CinematicCutscene } from './components/CinematicCutscene';
 import { CodexView } from './components/CodexView';
+import { Game3DCanvas } from './components/Game3DCanvas';
 import { GameCanvas } from './components/GameCanvas';
-import { CharacterPortrait, TITLE_HERO_IMAGE } from './components/Portraits';
+import { HelpFeedbackView } from './components/HelpFeedbackView';
+import { TITLE_HERO_IMAGE } from './components/Portraits';
 import { SpeedRaceView } from './components/SpeedRaceView';
 import { UpgradesView } from './components/UpgradesView';
 import { WorldMapView } from './components/WorldMapView';
@@ -15,7 +18,7 @@ import {
   resetSave,
   SKILL_TREE,
 } from './game/progression';
-import { sound } from './game/sound';
+import { MusicTrack, sound } from './game/sound';
 import {
   DialogueLine,
   GameScreen,
@@ -24,7 +27,7 @@ import {
   StageDef,
   StageRunSummary,
 } from './game/types';
-import { getChampionGhost, STAGES } from './game/worldData';
+import { getChampionGhost, PROLOGUE_SCENES, STAGES } from './game/worldData';
 
 export default function App() {
   const [save, setSave] = useState<PlayerSave>(() => loadSave());
@@ -35,17 +38,56 @@ export default function App() {
   const [paused, setPaused] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Story dialogue state
+  // Story cutscene state
+  const [cutsceneTitle, setCutsceneTitle] = useState('Aetheria');
   const [dialogueQueue, setDialogueQueue] = useState<DialogueLine[]>([]);
-  const [dialogueIndex, setDialogueIndex] = useState(0);
   const [afterDialogueScreen, setAfterDialogueScreen] = useState<GameScreen>('PLAYING');
   const [lastSummary, setLastSummary] = useState<StageRunSummary | null>(null);
   const [newlyUnlockedAchs, setNewlyUnlockedAchs] = useState<string[]>([]);
 
+  // Unlock Web Audio on first user interaction
+  useEffect(() => {
+    const unlockAudio = () => sound.unlock();
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+    window.addEventListener('keydown', unlockAudio, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, []);
+
   useEffect(() => {
     sound.setMuted(save.settings.muted);
+    sound.setMusicMuted(Boolean(save.settings.musicMuted));
     persistSave(save);
   }, [save]);
+
+  useEffect(() => {
+    const flushSave = () => persistSave(save);
+    window.addEventListener('beforeunload', flushSave);
+    return () => window.removeEventListener('beforeunload', flushSave);
+  }, [save]);
+
+  // Adaptive music routing based on active screen & world/boss
+  useEffect(() => {
+    let track: MusicTrack = 'title';
+    if (screen === 'STORY_CUTSCENE') {
+      track = 'cutscene';
+    } else if (screen === 'PLAYING') {
+      if (activeStage.type === 'BOSS') {
+        track = 'boss';
+      } else {
+        track = `world_${activeStage.worldId}` as MusicTrack;
+      }
+    } else if (screen === 'STAGE_CLEAR') {
+      track = 'victory';
+    } else if (screen === 'GAME_OVER') {
+      track = 'none';
+    } else if (screen === 'PAUSED') {
+      track = 'cutscene';
+    }
+    sound.playMusic(track);
+  }, [screen, activeStage]);
 
   const getNextCampaignStage = useCallback((): StageDef => {
     const next = STAGES.find(
@@ -101,17 +143,68 @@ export default function App() {
       setLastSummary(null);
       setNewlyUnlockedAchs([]);
 
+      // First-time players get the animated "What Happened to Aetheria" prologue before Stage 1
+      if (!speedRace && stage.id === 'w1_main' && !save.prologueSeen) {
+        setSave((prev) => ({
+          ...prev,
+          prologueSeen: true,
+          unlockedCutscenes: prev.unlockedCutscenes.includes('prologue')
+            ? prev.unlockedCutscenes
+            : [...prev.unlockedCutscenes, 'prologue'],
+          lastSavedAt: new Date().toISOString(),
+        }));
+        setCutsceneTitle('What Happened to Aetheria');
+        setDialogueQueue(PROLOGUE_SCENES);
+        setAfterDialogueScreen('PLAYING');
+        setScreen('STORY_CUTSCENE');
+        return;
+      }
+
       const hasCleared = Boolean(save.completedStages[stage.id]);
       if (!speedRace && !hasCleared && stage.introDialogue && stage.introDialogue.length > 0) {
+        const introId = `${stage.id}:intro`;
+        setSave((prev) => ({
+          ...prev,
+          unlockedCutscenes: prev.unlockedCutscenes.includes(introId)
+            ? prev.unlockedCutscenes
+            : [...prev.unlockedCutscenes, introId],
+          lastSavedAt: new Date().toISOString(),
+        }));
+        setCutsceneTitle(stage.name);
         setDialogueQueue(stage.introDialogue);
-        setDialogueIndex(0);
         setAfterDialogueScreen('PLAYING');
         setScreen('STORY_CUTSCENE');
       } else {
         setScreen('PLAYING');
       }
     },
-    [save.completedStages]
+    [save.completedStages, save.prologueSeen]
+  );
+
+  const watchPrologue = useCallback(() => {
+    sound.uiClick();
+    setSave((prev) => ({
+      ...prev,
+      prologueSeen: true,
+      unlockedCutscenes: prev.unlockedCutscenes.includes('prologue')
+        ? prev.unlockedCutscenes
+        : [...prev.unlockedCutscenes, 'prologue'],
+      lastSavedAt: new Date().toISOString(),
+    }));
+    setCutsceneTitle('What Happened to Aetheria');
+    setDialogueQueue(PROLOGUE_SCENES);
+    setAfterDialogueScreen('TITLE_MENU');
+    setScreen('STORY_CUTSCENE');
+  }, []);
+
+  const handleReplayCutscene = useCallback(
+    (title: string, lines: DialogueLine[]) => {
+      setCutsceneTitle(title);
+      setDialogueQueue(lines);
+      setAfterDialogueScreen('CODEX');
+      setScreen('STORY_CUTSCENE');
+    },
+    []
   );
 
   const handleStageClear = useCallback(
@@ -203,13 +296,20 @@ export default function App() {
         tryUnlock('ach_lore_keeper', next.collectedMemories.length >= 3);
         tryUnlock('ach_new_horizon', summary.stageId === 'w5_boss');
 
+        // Persist unlocked cutscenes for this stage
+        const cutsceneSet = new Set(prev.unlockedCutscenes);
+        if (activeStage.introDialogue?.length) cutsceneSet.add(`${summary.stageId}:intro`);
+        if (activeStage.outroDialogue?.length) cutsceneSet.add(`${summary.stageId}:outro`);
+        next.unlockedCutscenes = Array.from(cutsceneSet);
+        next.lastSavedAt = new Date().toISOString();
+
         setNewlyUnlockedAchs(unlockedNow);
         return next;
       });
 
       if (!isSpeedRace && activeStage.outroDialogue && activeStage.outroDialogue.length > 0) {
+        setCutsceneTitle(activeStage.name);
         setDialogueQueue(activeStage.outroDialogue);
-        setDialogueIndex(0);
         setAfterDialogueScreen('STAGE_CLEAR');
         setScreen('STORY_CUTSCENE');
       } else {
@@ -271,27 +371,18 @@ export default function App() {
     });
   };
 
-  const handleAdvanceDialogue = () => {
-    sound.uiClick();
-    if (dialogueIndex + 1 < dialogueQueue.length) {
-      setDialogueIndex((i) => i + 1);
-    } else {
-      setScreen(afterDialogueScreen);
-    }
-  };
-
   const inGameplay = screen === 'PLAYING' || screen === 'PAUSED' || screen === 'GAME_OVER' || screen === 'STAGE_CLEAR' || screen === 'STORY_CUTSCENE';
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col overflow-x-clip">
       {/* Clean 3-Zone Top Bar Contract (shown in menu/hub views) */}
       {!inGameplay && (
         <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800/80">
-          <div className="max-w-[1200px] mx-auto px-6 py-4 flex items-center justify-between gap-8">
+          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 sm:gap-8">
             <button
               type="button"
               onClick={() => setScreen('TITLE_MENU')}
-              className="text-lg font-display font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-amber-300 transition-colors"
+              className="text-base sm:text-lg font-display font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-amber-300 transition-colors"
             >
               Project New Horizon
             </button>
@@ -333,6 +424,15 @@ export default function App() {
               >
                 Codex
               </button>
+              <button
+                type="button"
+                onClick={() => setScreen('HELP_FEEDBACK')}
+                className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  screen === 'HELP_FEEDBACK' ? 'text-amber-400 underline underline-offset-8' : ''
+                }`}
+              >
+                Help & Feedback
+              </button>
             </nav>
 
             <div className="shrink-0">
@@ -347,19 +447,52 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile Nav Row */}
-          <div className="md:hidden flex items-center gap-4 px-6 pb-3 overflow-x-auto text-xs font-medium text-slate-300">
-            <button type="button" onClick={() => setScreen('WORLD_MAP')} className="whitespace-nowrap shrink-0">
-              World Map
+          {/* Mobile Nav Row (fits cleanly on 320px+ without horizontal swipe) */}
+          <div className="md:hidden grid grid-cols-5 gap-1 px-3 pb-2.5 text-center text-xs font-medium text-slate-300">
+            <button
+              type="button"
+              onClick={() => setScreen('WORLD_MAP')}
+              className={`py-1.5 rounded-lg whitespace-nowrap ${
+                screen === 'WORLD_MAP' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
+              }`}
+            >
+              Map
             </button>
-            <button type="button" onClick={() => setScreen('UPGRADES')} className="whitespace-nowrap shrink-0">
+            <button
+              type="button"
+              onClick={() => setScreen('UPGRADES')}
+              className={`py-1.5 rounded-lg whitespace-nowrap ${
+                screen === 'UPGRADES' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
+              }`}
+            >
               Upgrades
             </button>
-            <button type="button" onClick={() => setScreen('SPEED_RACE')} className="whitespace-nowrap shrink-0">
-              Speed Race
+            <button
+              type="button"
+              onClick={() => setScreen('SPEED_RACE')}
+              className={`py-1.5 rounded-lg whitespace-nowrap ${
+                screen === 'SPEED_RACE' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
+              }`}
+            >
+              Race
             </button>
-            <button type="button" onClick={() => setScreen('CODEX')} className="whitespace-nowrap shrink-0">
+            <button
+              type="button"
+              onClick={() => setScreen('CODEX')}
+              className={`py-1.5 rounded-lg whitespace-nowrap ${
+                screen === 'CODEX' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
+              }`}
+            >
               Codex
+            </button>
+            <button
+              type="button"
+              onClick={() => setScreen('HELP_FEEDBACK')}
+              className={`py-1.5 rounded-lg whitespace-nowrap ${
+                screen === 'HELP_FEEDBACK' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
+              }`}
+            >
+              Help
             </button>
           </div>
         </header>
@@ -381,7 +514,7 @@ export default function App() {
                   Guide Kai across floating forests, crystal sanctums, maglev spires, volcanic calderas, and the Void Citadel. Recover all five Aether Cores before Vorax locks the world in stillness.
                 </p>
 
-                <div className="flex flex-wrap items-center gap-4 pt-2">
+                <div className="flex flex-wrap items-center gap-3 pt-2">
                   <button
                     type="button"
                     onClick={() => launchStage(getNextCampaignStage(), false)}
@@ -394,15 +527,42 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setScreen('WORLD_MAP')}
-                    className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-medium text-sm transition-colors whitespace-nowrap shrink-0"
+                    onClick={() => {
+                      sound.uiClick();
+                      const nextMode = save.settings.renderMode === '3d' ? '2d' : '3d';
+                      setSave((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, renderMode: nextMode },
+                      }));
+                    }}
+                    className={`inline-flex items-center gap-2 px-4 py-3.5 rounded-xl border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      save.settings.renderMode === '3d'
+                        ? 'bg-sky-500 hover:bg-sky-400 border-sky-400 text-slate-950'
+                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-sky-300'
+                    }`}
                   >
-                    Explore World Map
+                    <Box className="w-4 h-4" />
+                    {save.settings.renderMode === '3d' ? '3D Mode: On' : 'Switch to 3D'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={watchPrologue}
+                    className="inline-flex items-center gap-2 px-4 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Film className="w-4 h-4" />
+                    What Happened to Aetheria?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScreen('WORLD_MAP')}
+                    className="inline-flex items-center gap-2 px-4 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-medium text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    World Map
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="pt-4 flex flex-wrap items-center gap-6 text-xs text-slate-400">
+                <div className="pt-4 flex flex-wrap items-center gap-4 sm:gap-6 text-xs text-slate-400">
                   <span>
                     Worlds Restored:{' '}
                     <strong className="font-mono tabular-nums text-slate-200">
@@ -423,6 +583,24 @@ export default function App() {
                       {save.level}
                     </strong>
                   </span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSave((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, musicMuted: !prev.settings.musicMuted },
+                      }))
+                    }
+                    className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors"
+                  >
+                    {save.settings.musicMuted ? (
+                      <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    {save.settings.musicMuted ? 'Music Off' : 'Music On'}
+                  </button>
                 </div>
               </div>
 
@@ -501,6 +679,13 @@ export default function App() {
             save={save}
             onStartStage={(stage, speed) => launchStage(stage, Boolean(speed), null)}
             onClaimMission={handleClaimMission}
+            onChangeRenderMode={(mode) => {
+              sound.uiClick();
+              setSave((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, renderMode: mode },
+              }));
+            }}
           />
         </main>
       )}
@@ -515,8 +700,20 @@ export default function App() {
               setSave((prev) => ({
                 ...prev,
                 settings: { ...prev.settings, ...patch },
+                lastSavedAt: new Date().toISOString(),
               }))
             }
+            onManualSave={() => {
+              setSave((prev) => {
+                const updated = { ...prev, lastSavedAt: new Date().toISOString() };
+                persistSave(updated);
+                return updated;
+              });
+            }}
+            onImportSave={(imported) => {
+              persistSave(imported);
+              setSave(imported);
+            }}
             onResetProgress={() => {
               sound.uiClick();
               setSave(resetSave());
@@ -536,49 +733,103 @@ export default function App() {
 
       {screen === 'CODEX' && (
         <main className="flex-1">
-          <CodexView save={save} />
+          <CodexView save={save} onReplayCutscene={handleReplayCutscene} />
         </main>
       )}
 
-      {/* ACTIVE GAMEPLAY CANVAS */}
+      {screen === 'HELP_FEEDBACK' && (
+        <main className="flex-1">
+          <HelpFeedbackView />
+        </main>
+      )}
+
+      {/* ACTIVE GAMEPLAY CANVAS (2D Classic or Three.js 3D Mode) */}
       {(screen === 'PLAYING' || screen === 'PAUSED') && (
         <main className="flex-1 flex flex-col justify-center relative">
-          <div className="max-w-[1160px] w-full mx-auto px-6 pt-3 flex items-center justify-between text-xs text-slate-400">
-            <span>
+          <div className="max-w-[1160px] w-full mx-auto px-3 sm:px-6 pt-2 sm:pt-3 flex items-center justify-between gap-2 text-xs text-slate-400">
+            <span className="truncate min-w-0">
               World {activeStage.worldId} · {activeStage.name}
               {isSpeedRace && raceGhost ? ` · Racing ${raceGhost.runnerName}` : ''}
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setPaused(false);
-                setScreen('WORLD_MAP');
-              }}
-              className="hover:text-white transition-colors"
-            >
-              Exit to World Map
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  sound.uiClick();
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      renderMode: prev.settings.renderMode === '3d' ? '2d' : '3d',
+                    },
+                  }));
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  save.settings.renderMode === '3d'
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'bg-slate-800 hover:bg-slate-700 text-sky-300'
+                }`}
+              >
+                <Box className="w-3.5 h-3.5" />
+                {save.settings.renderMode === '3d' ? '3D Mode' : 'Play in 3D'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaused(false);
+                  setScreen('WORLD_MAP');
+                }}
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Exit to World Map
+              </button>
+            </div>
           </div>
 
-          <GameCanvas
-            stage={activeStage}
-            save={save}
-            isSpeedRace={isSpeedRace}
-            raceGhost={raceGhost}
-            paused={paused}
-            onTogglePause={() => setPaused((p) => !p)}
-            onToggleMute={() =>
-              setSave((prev) => ({
-                ...prev,
-                settings: { ...prev.settings, muted: !prev.settings.muted },
-              }))
-            }
-            onStageClear={handleStageClear}
-            onGameOver={() => setScreen('GAME_OVER')}
-          />
+          {save.settings.renderMode === '3d' ? (
+            <Game3DCanvas
+              stage={activeStage}
+              save={save}
+              isSpeedRace={isSpeedRace}
+              raceGhost={raceGhost}
+              paused={paused}
+              onTogglePause={() => setPaused((p) => !p)}
+              onToggleMute={() =>
+                setSave((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, muted: !prev.settings.muted },
+                }))
+              }
+              onSwitchTo2D={() =>
+                setSave((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, renderMode: '2d' },
+                }))
+              }
+              onStageClear={handleStageClear}
+              onGameOver={() => setScreen('GAME_OVER')}
+            />
+          ) : (
+            <GameCanvas
+              stage={activeStage}
+              save={save}
+              isSpeedRace={isSpeedRace}
+              raceGhost={raceGhost}
+              paused={paused}
+              onTogglePause={() => setPaused((p) => !p)}
+              onToggleMute={() =>
+                setSave((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, muted: !prev.settings.muted },
+                }))
+              }
+              onStageClear={handleStageClear}
+              onGameOver={() => setScreen('GAME_OVER')}
+            />
+          )}
 
           {paused && (
-            <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-6">
+            <div className="fixed inset-0 z-40 bg-slate-950/90 flex items-center justify-center p-6">
               <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5 text-center">
                 <div>
                   <p className="text-xs text-slate-400">{activeStage.name}</p>
@@ -616,56 +867,20 @@ export default function App() {
         </main>
       )}
 
-      {/* STORY CUTSCENE */}
-      {screen === 'STORY_CUTSCENE' && dialogueQueue[dialogueIndex] && (
-        <main className="flex-1 flex items-center justify-center p-6">
-          <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>{activeStage.name}</span>
-              <span className="font-mono tabular-nums">
-                {dialogueIndex + 1}/{dialogueQueue.length}
-              </span>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-start gap-5">
-              <CharacterPortrait
-                speaker={dialogueQueue[dialogueIndex].speaker}
-                alt={dialogueQueue[dialogueIndex].name}
-                className="w-24 h-24"
-              />
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-semibold text-amber-400">
-                    {dialogueQueue[dialogueIndex].name}
-                  </span>
-                  <span className="text-slate-500" aria-hidden="true">·</span>
-                  <span className="text-slate-400">{dialogueQueue[dialogueIndex].role}</span>
-                </div>
-                <p className="text-base sm:text-lg text-slate-100 leading-relaxed">
-                  “{dialogueQueue[dialogueIndex].text}”
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setScreen(afterDialogueScreen)}
-                className="text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors"
-              >
-                Skip Cutscene
-              </button>
-              <button
-                type="button"
-                onClick={handleAdvanceDialogue}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold transition-colors"
-              >
-                {dialogueIndex + 1 < dialogueQueue.length ? 'Continue' : 'Proceed'}
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </main>
+      {/* ANIMATED STORY CUTSCENE */}
+      {screen === 'STORY_CUTSCENE' && dialogueQueue.length > 0 && (
+        <CinematicCutscene
+          title={cutsceneTitle}
+          lines={dialogueQueue}
+          musicMuted={Boolean(save.settings.musicMuted)}
+          onToggleMusic={() =>
+            setSave((prev) => ({
+              ...prev,
+              settings: { ...prev.settings, musicMuted: !prev.settings.musicMuted },
+            }))
+          }
+          onComplete={() => setScreen(afterDialogueScreen)}
+        />
       )}
 
       {/* STAGE CLEAR & ACT 5 FINAL DECISION */}

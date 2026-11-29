@@ -325,13 +325,50 @@ export function createDefaultSave(): PlayerSave {
     },
     claimedMissions: [],
     finalChoice: null,
+    prologueSeen: false,
+    unlockedCutscenes: [],
+    lastSavedAt: new Date().toISOString(),
     ghosts: {},
     settings: {
       muted: false,
+      musicMuted: false,
       reducedShake: false,
       showTouchControls: false,
       controlPreset: 'standard',
+      renderMode: '2d',
     },
+  };
+}
+
+export function normalizeSave(parsed: Partial<PlayerSave>): PlayerSave {
+  const def = createDefaultSave();
+  const completedStages = parsed.completedStages || {};
+  const unlockedCutscenes = new Set<string>(parsed.unlockedCutscenes || []);
+
+  if (parsed.prologueSeen) {
+    unlockedCutscenes.add('prologue');
+  }
+  for (const stageId of Object.keys(completedStages)) {
+    unlockedCutscenes.add(`${stageId}:intro`);
+    unlockedCutscenes.add(`${stageId}:outro`);
+  }
+
+  return {
+    ...def,
+    ...parsed,
+    skills: { ...def.skills, ...(parsed.skills || {}) },
+    missionProgress: { ...def.missionProgress, ...(parsed.missionProgress || {}) },
+    settings: { ...def.settings, ...(parsed.settings || {}) },
+    unlockedOutfits: parsed.unlockedOutfits?.length ? parsed.unlockedOutfits : def.unlockedOutfits,
+    completedStages,
+    restoredWorlds: (parsed.restoredWorlds || []) as WorldId[],
+    collectedKeys: parsed.collectedKeys || [],
+    collectedMemories: parsed.collectedMemories || [],
+    unlockedAchievements: parsed.unlockedAchievements || [],
+    claimedMissions: parsed.claimedMissions || [],
+    unlockedCutscenes: Array.from(unlockedCutscenes),
+    lastSavedAt: parsed.lastSavedAt || def.lastSavedAt,
+    ghosts: parsed.ghosts || {},
   };
 }
 
@@ -340,22 +377,7 @@ export function loadSave(): PlayerSave {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return createDefaultSave();
     const parsed = JSON.parse(raw) as Partial<PlayerSave>;
-    const def = createDefaultSave();
-    return {
-      ...def,
-      ...parsed,
-      skills: { ...def.skills, ...(parsed.skills || {}) },
-      missionProgress: { ...def.missionProgress, ...(parsed.missionProgress || {}) },
-      settings: { ...def.settings, ...(parsed.settings || {}) },
-      unlockedOutfits: parsed.unlockedOutfits?.length ? parsed.unlockedOutfits : def.unlockedOutfits,
-      completedStages: parsed.completedStages || {},
-      restoredWorlds: (parsed.restoredWorlds || []) as WorldId[],
-      collectedKeys: parsed.collectedKeys || [],
-      collectedMemories: parsed.collectedMemories || [],
-      unlockedAchievements: parsed.unlockedAchievements || [],
-      claimedMissions: parsed.claimedMissions || [],
-      ghosts: parsed.ghosts || {},
-    };
+    return normalizeSave(parsed);
   } catch {
     return createDefaultSave();
   }
@@ -366,6 +388,20 @@ export function persistSave(save: PlayerSave): void {
     localStorage.setItem(SAVE_KEY, JSON.stringify(save));
   } catch {
     // Storage quota full or disabled; ignore gracefully
+  }
+}
+
+export function parseImportedSave(jsonText: string): PlayerSave | null {
+  try {
+    const parsed = JSON.parse(jsonText) as Partial<PlayerSave>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.aetherShards !== 'number') {
+      return null;
+    }
+    const normalized = normalizeSave(parsed);
+    normalized.lastSavedAt = new Date().toISOString();
+    return normalized;
+  } catch {
+    return null;
   }
 }
 

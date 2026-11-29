@@ -13,6 +13,7 @@
     background-color: #090d16;
     color: #f1f5f9;
     overscroll-behavior: none;
+    overflow-x: hidden;
   }
 
   h1,

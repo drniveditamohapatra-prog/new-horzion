@@ -1557,17 +1557,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const showMobilePad = save.settings.showTouchControls || isTouchViewport;
 
   return (
-    <div className="flex flex-col items-center w-full max-w-[1160px] mx-auto px-3 sm:px-6 py-3 select-none">
+    <div className="flex flex-col items-center w-full max-w-[1160px] mx-auto px-2.5 sm:px-6 py-2 sm:py-3 select-none">
       {/* Unobtrusive Top Game HUD */}
-      <div className="w-full flex flex-wrap items-center justify-between gap-3 bg-slate-900/95 border border-slate-800 rounded-xl px-4 py-2.5 mb-3">
-        <div className="flex items-center gap-5">
-          <div className="flex items-center gap-2">
+      <div className="w-full flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 bg-slate-900/95 border border-slate-800 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 mb-2.5 sm:mb-3">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-5 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <span className="text-xs font-medium text-slate-400">HP</span>
             <div className="flex items-center gap-1" aria-label={`Health ${hud.hp} of ${hud.maxHp}`}>
               {Array.from({ length: hud.maxHp }).map((_, i) => (
                 <span
                   key={i}
-                  className={`inline-block w-3.5 h-3.5 rounded-sm transition-colors ${
+                  className={`inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-sm transition-colors ${
                     i < hud.hp ? 'bg-rose-500' : 'bg-slate-800 border border-slate-700'
                   }`}
                 />
@@ -1578,9 +1578,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <span className="text-xs font-medium text-slate-400">Surge</span>
-            <div className="w-24 h-2.5 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+            <div className="w-16 sm:w-24 h-2.5 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
               <div
                 className={`h-full transition-all duration-150 ${
                   hud.surgeActive ? 'bg-amber-400' : hud.surge >= 100 ? 'bg-amber-500' : 'bg-sky-400'
@@ -1588,29 +1588,31 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 style={{ width: `${hud.surgeActive ? 100 : hud.surge}%` }}
               />
             </div>
-            <span className="text-xs font-mono tabular-nums text-slate-200">
-              {hud.surgeActive ? 'ACTIVE' : hud.surge >= 100 ? 'READY (Z)' : `${hud.surge}%`}
+            <span className="text-xs font-mono tabular-nums text-slate-200 whitespace-nowrap">
+              {hud.surgeActive ? 'ACTIVE' : hud.surge >= 100 ? 'READY' : `${hud.surge}%`}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-5 text-xs sm:text-sm">
-          <div className="flex items-center gap-1.5 text-sky-300 font-mono tabular-nums">
-            <span>Shards</span>
-            <span className="font-semibold text-white">
-              {hud.shards}/{hud.totalShards}
-            </span>
-          </div>
-          {hud.keys > 0 && (
-            <div className="flex items-center gap-1.5 text-amber-300 font-mono tabular-nums">
-              <span>Keys</span>
-              <span className="font-semibold text-white">{hud.keys}</span>
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-5 w-full sm:w-auto text-xs sm:text-sm">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <div className="flex items-center gap-1.5 text-sky-300 font-mono tabular-nums">
+              <span>Shards</span>
+              <span className="font-semibold text-white">
+                {hud.shards}/{hud.totalShards}
+              </span>
             </div>
-          )}
-          <div className="font-mono tabular-nums text-slate-100 font-semibold">
-            {formatTime(hud.timeMs)}
+            {hud.keys > 0 && (
+              <div className="flex items-center gap-1.5 text-amber-300 font-mono tabular-nums">
+                <span>Keys</span>
+                <span className="font-semibold text-white">{hud.keys}</span>
+              </div>
+            )}
+            <div className="font-mono tabular-nums text-slate-100 font-semibold">
+              {formatTime(hud.timeMs)}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setRestartToken((t) => t + 1)}
@@ -1643,19 +1645,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       {/* Boss Health Bar (only during Boss encounters) */}
       {hud.bossName && hud.bossMaxHp && (
-        <div className="w-full bg-slate-900/95 border border-slate-800 rounded-lg px-4 py-2 mb-2.5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-100 whitespace-nowrap">
+        <div className="w-full bg-slate-900/95 border border-slate-800 rounded-lg px-3 sm:px-4 py-2 mb-2.5 flex items-center justify-between gap-3 sm:gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-medium text-slate-100 whitespace-nowrap truncate">
             <span>{hud.bossName}</span>
             <span className="text-slate-500" aria-hidden="true">·</span>
             <span className="text-amber-400">Phase {hud.bossPhase}</span>
           </div>
-          <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
+          <div className="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden min-w-[60px]">
             <div
               className="h-full bg-rose-500 transition-all duration-150"
               style={{ width: `${Math.max(0, ((hud.bossHp || 0) / hud.bossMaxHp) * 100)}%` }}
             />
           </div>
-          <span className="text-xs font-mono tabular-nums text-slate-300">
+          <span className="text-xs font-mono tabular-nums text-slate-300 shrink-0">
             {hud.bossHp}/{hud.bossMaxHp}
           </span>
         </div>
@@ -1672,7 +1674,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       </div>
 
       {/* Desktop Control Strip */}
-      <div className="w-full flex flex-wrap items-center justify-between gap-3 mt-3 px-1 text-xs text-slate-400">
+      <div className="hidden sm:flex w-full flex-wrap items-center justify-between gap-3 mt-3 px-1 text-xs text-slate-400">
         <div className="flex flex-wrap items-center gap-4">
           <span>Move: A/D or Arrows</span>
           <span aria-hidden="true">·</span>
@@ -1689,60 +1691,83 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         </span>
       </div>
 
-      {/* Responsive Mobile Virtual Touch Controls */}
+      {/* Responsive Mobile Virtual Touch Controls (fits 320px+ with zero horizontal swipe) */}
       {showMobilePad && (
-        <div className="w-full flex items-center justify-between gap-4 mt-3 px-2">
-          <div className="flex items-center gap-3">
+        <div
+          className="w-full flex items-end justify-between gap-2 mt-3 px-0.5 touch-none select-none"
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onPointerDown={() => (inputRef.current.left = true)}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                inputRef.current.left = true;
+              }}
               onPointerUp={() => (inputRef.current.left = false)}
               onPointerLeave={() => (inputRef.current.left = false)}
-              className="w-14 h-14 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-base"
+              onPointerCancel={() => (inputRef.current.left = false)}
+              className="w-14 h-14 sm:w-16 sm:h-14 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-sm touch-none"
             >
               Left
             </button>
             <button
               type="button"
-              onPointerDown={() => (inputRef.current.right = true)}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                inputRef.current.right = true;
+              }}
               onPointerUp={() => (inputRef.current.right = false)}
               onPointerLeave={() => (inputRef.current.right = false)}
-              className="w-14 h-14 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-base"
+              onPointerCancel={() => (inputRef.current.right = false)}
+              className="w-14 h-14 sm:w-16 sm:h-14 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-sm touch-none"
             >
               Right
             </button>
           </div>
-          <div className="flex items-center gap-2.5">
+
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
             <button
               type="button"
-              onPointerDown={() => (inputRef.current.spinJustPressed = true)}
-              className="w-13 h-13 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                inputRef.current.spinJustPressed = true;
+              }}
+              className="w-14 h-12 sm:h-14 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-sky-300 font-semibold text-xs touch-none"
             >
               Spin
             </button>
             <button
               type="button"
-              onPointerDown={() => (inputRef.current.dashJustPressed = true)}
-              className="w-13 h-13 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-amber-300 font-semibold text-xs"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                inputRef.current.dashJustPressed = true;
+              }}
+              className="w-14 h-12 sm:h-14 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-amber-300 font-semibold text-xs touch-none"
             >
               Dash
             </button>
             <button
               type="button"
-              onPointerDown={() => (inputRef.current.surgeJustPressed = true)}
-              className="w-13 h-13 rounded-xl bg-amber-600/30 active:bg-amber-600/50 border border-amber-500/50 text-amber-200 font-semibold text-xs"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                inputRef.current.surgeJustPressed = true;
+              }}
+              className="w-14 h-12 sm:h-14 rounded-xl bg-amber-600/30 active:bg-amber-600/50 border border-amber-500/50 text-amber-200 font-semibold text-xs touch-none"
             >
               Surge
             </button>
             <button
               type="button"
-              onPointerDown={() => {
+              onPointerDown={(e) => {
+                e.preventDefault();
                 inputRef.current.jumpHeld = true;
                 inputRef.current.jumpJustPressed = true;
               }}
               onPointerUp={() => (inputRef.current.jumpHeld = false)}
               onPointerLeave={() => (inputRef.current.jumpHeld = false)}
-              className="w-16 h-14 rounded-xl bg-emerald-600 active:bg-emerald-500 text-white font-semibold text-sm"
+              onPointerCancel={() => (inputRef.current.jumpHeld = false)}
+              className="w-14 h-12 sm:w-16 sm:h-14 rounded-xl bg-emerald-600 active:bg-emerald-500 text-white font-semibold text-xs sm:text-sm touch-none"
             >
               Jump
             </button>

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Check, ArrowUpCircle } from 'lucide-react';
-import { OUTFITS, SKILL_TREE } from '../game/progression';
+import React, { useRef, useState } from 'react';
+import { Check, ArrowUpCircle, Download, Save, Upload } from 'lucide-react';
+import { OUTFITS, parseImportedSave, SKILL_TREE } from '../game/progression';
+import { sound } from '../game/sound';
 import { ControlPreset, PlayerSave } from '../game/types';
 
 interface UpgradesViewProps {
@@ -8,6 +9,8 @@ interface UpgradesViewProps {
   onUpgradeSkill: (skillId: string) => void;
   onUnlockOrSelectOutfit: (outfitId: string) => void;
   onUpdateSettings: (patch: Partial<PlayerSave['settings']>) => void;
+  onManualSave: () => void;
+  onImportSave: (imported: PlayerSave) => void;
   onResetProgress: () => void;
 }
 
@@ -16,10 +19,55 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
   onUpgradeSkill,
   onUnlockOrSelectOutfit,
   onUpdateSettings,
+  onManualSave,
+  onImportSave,
   onResetProgress,
 }) => {
   const [branch, setBranch] = useState<'velocity' | 'aether' | 'survival'>('velocity');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleSaveNow = () => {
+    sound.checkpoint();
+    onManualSave();
+    setSaveFeedback('Progress & new contents saved.');
+    window.setTimeout(() => setSaveFeedback(null), 2500);
+  };
+
+  const handleExportSave = () => {
+    sound.uiClick();
+    const blob = new Blob([JSON.stringify(save, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aetheria-save-lv${save.level}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setSaveFeedback('Save file exported.');
+    window.setTimeout(() => setSaveFeedback(null), 2500);
+  };
+
+  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const parsed = parseImportedSave(text);
+      if (parsed) {
+        sound.rareCollectible();
+        onImportSave(parsed);
+        setSaveFeedback('Save file restored!');
+      } else {
+        sound.hurt();
+        setSaveFeedback('Invalid save file.');
+      }
+      window.setTimeout(() => setSaveFeedback(null), 3000);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   const filteredSkills = SKILL_TREE.filter((s) => s.branch === branch);
 
@@ -263,6 +311,26 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
 
           <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">
             <div>
+              <p className="text-sm font-medium text-slate-100">Background Music</p>
+              <p className="text-xs text-slate-400">Adaptive soundtrack per world and boss</p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({ musicMuted: !save.settings.musicMuted })
+              }
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                !save.settings.musicMuted
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {!save.settings.musicMuted ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">
+            <div>
               <p className="text-sm font-medium text-slate-100">Reduced Screen Shake</p>
               <p className="text-xs text-slate-400">Minimize camera impact motion</p>
             </div>
@@ -278,41 +346,108 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
               {save.settings.reducedShake ? 'On' : 'Off'}
             </button>
           </div>
-        </div>
 
-        <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-4">
-          <p className="text-xs text-slate-400">
-            Campaign progress and personal ghost records are saved locally in your browser.
-          </p>
-          {confirmReset ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onResetProgress();
-                  setConfirmReset(false);
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
-              >
-                Confirm Reset Save
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="px-3.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-xs font-medium"
-              >
-                Cancel
-              </button>
+          <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">
+            <div>
+              <p className="text-sm font-medium text-slate-100">3D Graphics Mode</p>
+              <p className="text-xs text-slate-400">Play stages in Three.js 3D or 2D Classic</p>
             </div>
-          ) : (
             <button
               type="button"
-              onClick={() => setConfirmReset(true)}
-              className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium"
+              onClick={() =>
+                onUpdateSettings({
+                  renderMode: save.settings.renderMode === '3d' ? '2d' : '3d',
+                })
+              }
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                save.settings.renderMode === '3d'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
             >
-              Reset Save Data
+              {save.settings.renderMode === '3d' ? '3D On' : '2D'}
             </button>
-          )}
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs text-slate-300">
+              Campaign progress, unlocked cutscenes, outfits, and ghost records are saved automatically in your browser.
+            </p>
+            <p className="text-xs text-slate-500">
+              {saveFeedback ? (
+                <span className="text-emerald-400 font-medium">{saveFeedback}</span>
+              ) : save.lastSavedAt ? (
+                `Last saved: ${new Date(save.lastSavedAt).toLocaleString()}`
+              ) : (
+                'Auto-save active'
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSaveNow}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save Now
+            </button>
+            <button
+              type="button"
+              onClick={handleExportSave}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Save
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import Save
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleImportFile}
+              className="hidden"
+            />
+            {confirmReset ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetProgress();
+                    setConfirmReset(false);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-400 text-xs font-medium"
+              >
+                Reset Save
+              </button>
+            )}
+          </div>
         </div>
       </section>
     </div>

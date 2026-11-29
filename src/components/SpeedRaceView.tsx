@@ -141,7 +141,7 @@ export const SpeedRaceView: React.FC<SpeedRaceViewProps> = ({ save, onStartRace 
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
               <h3 className="text-base font-display font-semibold text-white">
                 Course Leaderboard
               </h3>
@@ -150,10 +150,10 @@ export const SpeedRaceView: React.FC<SpeedRaceViewProps> = ({ save, onStartRace 
             <table className="w-full text-left text-sm">
               <thead className="text-xs text-slate-400 border-b border-slate-800 bg-slate-950/40">
                 <tr>
-                  <th className="py-3 px-6 font-medium">Rank</th>
-                  <th className="py-3 px-4 font-medium">Runner</th>
-                  <th className="py-3 px-4 font-medium">Category</th>
-                  <th className="py-3 px-6 font-medium text-right">Time</th>
+                  <th className="py-3 px-3 sm:px-6 font-medium">Rank</th>
+                  <th className="py-3 px-2 sm:px-4 font-medium">Runner</th>
+                  <th className="hidden sm:table-cell py-3 px-4 font-medium">Category</th>
+                  <th className="py-3 px-3 sm:px-6 font-medium text-right">Time</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
@@ -164,10 +164,12 @@ export const SpeedRaceView: React.FC<SpeedRaceViewProps> = ({ save, onStartRace 
                       row.runner.includes('You') ? 'bg-emerald-500/10 text-white' : 'text-slate-300'
                     }
                   >
-                    <td className="py-3 px-6 font-mono tabular-nums">{row.rank}</td>
-                    <td className="py-3 px-4 font-medium">{row.runner}</td>
-                    <td className="py-3 px-4 text-xs text-slate-400">{row.source}</td>
-                    <td className="py-3 px-6 font-mono tabular-nums text-right font-semibold">
+                    <td className="py-3 px-3 sm:px-6 font-mono tabular-nums">{row.rank}</td>
+                    <td className="py-3 px-2 sm:px-4 font-medium">{row.runner}</td>
+                    <td className="hidden sm:table-cell py-3 px-4 text-xs text-slate-400">
+                      {row.source}
+                    </td>
+                    <td className="py-3 px-3 sm:px-6 font-mono tabular-nums text-right font-semibold">
                       {formatMs(row.timeMs)}
                     </td>
                   </tr>

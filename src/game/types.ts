@@ -8,7 +8,8 @@ export type GameScreen =
   | 'GAME_OVER'
   | 'UPGRADES'
   | 'CODEX'
-  | 'SPEED_RACE';
+  | 'SPEED_RACE'
+  | 'HELP_FEEDBACK';
 
 export type WorldId = 1 | 2 | 3 | 4 | 5;
 
@@ -16,11 +17,25 @@ export type StageType = 'MAIN' | 'SECRET' | 'BOSS';
 
 export type SpeakerId = 'kai' | 'mira' | 'rook' | 'nyx' | 'vorax';
 
+export type CutsceneVisual =
+  | 'age_of_cores'
+  | 'vorax_schism'
+  | 'world_fractures'
+  | 'kai_awakening'
+  | 'valley_run'
+  | 'core_restored'
+  | 'crystal_echo'
+  | 'neon_skyline'
+  | 'ember_caldera'
+  | 'vorax_confrontation';
+
 export interface DialogueLine {
   speaker: SpeakerId;
   name: string;
   role: string;
   text: string;
+  visual?: CutsceneVisual;
+  captionTitle?: string;
 }
 
 export interface PlatformDef {
@@ -181,11 +196,28 @@ export interface GhostRecord {
 
 export type ControlPreset = 'standard' | 'wasd_jkl';
 
+export type RenderMode = '2d' | '3d';
+
 export interface GameSettings {
   muted: boolean;
+  musicMuted: boolean;
   reducedShake: boolean;
   showTouchControls: boolean;
   controlPreset: ControlPreset;
+  renderMode: RenderMode;
+}
+
+export interface FeedbackEntry {
+  id: string;
+  kind: 'bug' | 'idea';
+  title: string;
+  area: string;
+  tag: string;
+  description: string;
+  author: string;
+  createdAt: string;
+  votes: number;
+  status: 'Open' | 'Planned' | 'Resolved';
 }
 
 export interface PlayerSave {
@@ -213,6 +245,9 @@ export interface PlayerSave {
   missionProgress: Record<string, number>;
   claimedMissions: string[];
   finalChoice: 'restore_balance' | 'seal_cores' | null;
+  prologueSeen: boolean;
+  unlockedCutscenes: string[];
+  lastSavedAt?: string;
   ghosts: Record<string, GhostRecord>;
   settings: GameSettings;
 }
