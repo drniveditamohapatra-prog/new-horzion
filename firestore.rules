@@ -1,0 +1,462 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFriendCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 10 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidPartyCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isPartyMember(partyId) {
+      return exists(/databases/$(database)/documents/parties/$(partyId)) &&
+        get(/databases/$(database)/documents/parties/$(partyId)).data.status != 'disbanded' &&
+        (request.auth.uid in get(/databases/$(database)/documents/parties/$(partyId)).data.memberUids);
+    }
+
+    // 3. Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'friendCode', 'save', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'friendCode', 'save', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        isValidFriendCode(data.friendCode) &&
+        data.save is map &&
+        data.save.keys().hasAll(['aetherShards', 'starTokens', 'level', 'xp', 'selectedOutfit']) &&
+        data.save.aetherShards is number &&
+        data.save.starTokens is number &&
+        data.save.level is int && data.save.level >= 1 &&
+        data.save.xp is number &&
+        data.save.selectedOutfit is string && data.save.selectedOutfit.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicRunner(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'friendCode', 'selectedOutfit', 'level',
+          'restoredWorldsCount', 'achievementPoints', 'aetherShards',
+          'activePartyId', 'statusText', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'friendCode', 'selectedOutfit', 'level',
+          'restoredWorldsCount', 'achievementPoints', 'aetherShards',
+          'activePartyId', 'statusText', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
+        isValidFriendCode(data.friendCode) &&
+        data.selectedOutfit is string && data.selectedOutfit.size() >= 2 && data.selectedOutfit.size() <= 40 &&
+        data.level is int && data.level >= 1 && data.level <= 999 &&
+        data.restoredWorldsCount is int && data.restoredWorldsCount >= 0 && data.restoredWorldsCount <= 5 &&
+        data.achievementPoints is int && data.achievementPoints >= 0 && data.achievementPoints <= 100000 &&
+        data.aetherShards is int && data.aetherShards >= 0 && data.aetherShards <= 10000000 &&
+        data.activePartyId is string && data.activePartyId.size() <= 24 &&
+        data.statusText is string && data.statusText.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFriendCodeEntry(data) {
+      return data.keys().hasAll(['code', 'uid', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'uid', 'displayName', 'updatedAt']) &&
+        isValidFriendCode(data.code) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFriendRequest(data) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromName', 'fromOutfit', 'fromLevel',
+          'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'fromUid', 'fromName', 'fromOutfit', 'fromLevel',
+          'toUid', 'toName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        data.fromName is string && data.fromName.size() >= 2 && data.fromName.size() <= 32 &&
+        data.fromOutfit is string && data.fromOutfit.size() >= 2 && data.fromOutfit.size() <= 40 &&
+        data.fromLevel is int && data.fromLevel >= 1 && data.fromLevel <= 999 &&
+        data.toName is string && data.toName.size() >= 2 && data.toName.size() <= 32 &&
+        (data.status == 'pending' || data.status == 'accepted' || data.status == 'declined') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidParty(data) {
+      return data.keys().hasAll([
+          'partyCode', 'leaderUid', 'leaderName', 'name', 'stageId',
+          'renderMode', 'mutator', 'status', 'runId', 'memberUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'partyCode', 'leaderUid', 'leaderName', 'name', 'stageId',
+          'renderMode', 'mutator', 'status', 'runId', 'memberUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidPartyCode(data.partyCode) &&
+        isValidId(data.leaderUid) &&
+        data.leaderName is string && data.leaderName.size() >= 2 && data.leaderName.size() <= 32 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 40 &&
+        data.stageId is string && data.stageId.size() >= 2 && data.stageId.size() <= 32 && data.stageId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (data.renderMode == '2d' || data.renderMode == '3d') &&
+        (data.mutator == 'none' || data.mutator == 'turbo_stride' || data.mutator == 'shard_frenzy' || data.mutator == 'titan_clash' || data.mutator == 'low_gravity_dash') &&
+        (data.status == 'lobby' || data.status == 'playing' || data.status == 'disbanded') &&
+        data.runId is int && data.runId >= 0 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+        data.memberUids[0] is string &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPartyMember(data) {
+      return data.keys().hasAll([
+          'uid', 'partyId', 'displayName', 'outfitId', 'level', 'ready',
+          'x', 'y', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
+          'finished', 'finishTimeMs', 'emote', 'emoteAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'partyId', 'displayName', 'outfitId', 'level', 'ready',
+          'x', 'y', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
+          'finished', 'finishTimeMs', 'emote', 'emoteAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidPartyCode(data.partyId) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
+        data.outfitId is string && data.outfitId.size() >= 2 && data.outfitId.size() <= 40 &&
+        data.level is int && data.level >= 1 && data.level <= 999 &&
+        data.ready is bool &&
+        data.x is number &&
+        data.y is number &&
+        data.facing is int && (data.facing == 1 || data.facing == -1) &&
+        data.dashing is bool &&
+        data.surgeActive is bool &&
+        data.hp is int && data.hp >= 0 && data.hp <= 20 &&
+        data.shards is int && data.shards >= 0 &&
+        data.finished is bool &&
+        data.finishTimeMs is int && data.finishTimeMs >= 0 &&
+        data.emote is string && data.emote.size() <= 24 &&
+        data.emoteAt is int && data.emoteAt >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPartyMessage(data) {
+      return data.keys().hasAll([
+          'id', 'partyId', 'senderUid', 'senderName', 'text', 'kind', 'visibleUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'partyId', 'senderUid', 'senderName', 'text', 'kind', 'visibleUids', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidPartyCode(data.partyId) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 32 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+        (data.kind == 'chat' || data.kind == 'callout') &&
+        data.visibleUids is list && data.visibleUids.size() >= 1 && data.visibleUids.size() <= 4 &&
+        data.visibleUids[0] is string &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPartyInvite(data) {
+      return data.keys().hasAll([
+          'id', 'partyId', 'partyName', 'fromUid', 'fromName', 'toUid',
+          'stageName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'partyId', 'partyName', 'fromUid', 'fromName', 'toUid',
+          'stageName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidPartyCode(data.partyId) &&
+        data.partyName is string && data.partyName.size() >= 2 && data.partyName.size() <= 40 &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        data.fromName is string && data.fromName.size() >= 2 && data.fromName.size() <= 32 &&
+        data.stageName is string && data.stageName.size() >= 2 && data.stageName.size() <= 48 &&
+        (data.status == 'pending' || data.status == 'accepted' || data.status == 'declined') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll([
+          'id', 'authorUid', 'kind', 'title', 'area', 'tag', 'description',
+          'author', 'votes', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'authorUid', 'kind', 'title', 'area', 'tag', 'description',
+          'author', 'votes', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.authorUid) &&
+        (data.kind == 'bug' || data.kind == 'idea') &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.area is string && data.area.size() >= 2 && data.area.size() <= 40 &&
+        data.tag is string && data.tag.size() >= 2 && data.tag.size() <= 40 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 1200 &&
+        data.author is string && data.author.size() >= 2 && data.author.size() <= 32 &&
+        data.votes is int && data.votes >= 1 &&
+        (data.status == 'Open' || data.status == 'Planned' || data.status == 'Resolved') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Match Blocks
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'friendCode', 'save', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /runners/{runnerId} {
+      allow get: if isVerifiedUser() && isValidId(runnerId);
+      allow create: if isValidId(runnerId) && isOwner(runnerId) &&
+        isValidPublicRunner(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(runnerId) && isOwner(runnerId) &&
+        isValidPublicRunner(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'friendCode', 'selectedOutfit', 'level',
+          'restoredWorldsCount', 'achievementPoints', 'aetherShards',
+          'activePartyId', 'statusText', 'updatedAt'
+        ]);
+      allow delete: if isValidId(runnerId) && isOwner(runnerId);
+    }
+
+    match /friendCodes/{code} {
+      allow get: if isVerifiedUser() && isValidFriendCode(code);
+      allow create: if isVerifiedUser() && isValidFriendCode(code) &&
+        isValidFriendCodeEntry(incoming()) &&
+        incoming().code == code &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidFriendCode(code) &&
+        isValidFriendCodeEntry(incoming()) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().code == existing().code &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidFriendCode(code) &&
+        existing().uid == request.auth.uid;
+    }
+
+    match /friendRequests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isVerifiedUser() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(requestId) &&
+        isValidFriendRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/runners/$(incoming().toUid));
+      allow update: if isVerifiedUser() && isValidId(requestId) &&
+        isValidFriendRequest(incoming()) &&
+        existing().status == 'pending' &&
+        existing().toUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (incoming().status == 'accepted' || incoming().status == 'declined');
+      allow delete: if isVerifiedUser() && isValidId(requestId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /parties/{partyId} {
+      allow get: if isVerifiedUser() && isValidPartyCode(partyId);
+      allow list: if isVerifiedUser() && (request.auth.uid in resource.data.memberUids);
+      allow create: if isVerifiedUser() && isValidPartyCode(partyId) &&
+        isValidParty(incoming()) &&
+        incoming().partyCode == partyId &&
+        incoming().leaderUid == request.auth.uid &&
+        incoming().status == 'lobby' &&
+        incoming().memberUids.size() == 1 &&
+        (request.auth.uid in incoming().memberUids) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidPartyCode(partyId) &&
+        isValidParty(incoming()) &&
+        existing().status != 'disbanded' &&
+        incoming().partyCode == existing().partyCode &&
+        incoming().leaderUid == existing().leaderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().leaderUid == request.auth.uid &&
+            (request.auth.uid in incoming().memberUids) &&
+            existing().memberUids.hasAll(incoming().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'stageId', 'renderMode', 'mutator', 'status', 'runId', 'memberUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            existing().memberUids.size() < 4 &&
+            (request.auth.uid in incoming().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          ) ||
+          (
+            (request.auth.uid in existing().memberUids) &&
+            existing().leaderUid != request.auth.uid &&
+            !(request.auth.uid in incoming().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+            existing().memberUids.hasAll(incoming().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidPartyCode(partyId) &&
+        existing().leaderUid == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(memberUid) &&
+          isPartyMember(partyId);
+        allow create: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(memberUid) &&
+          memberUid == request.auth.uid &&
+          isValidPartyMember(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().partyId == partyId &&
+          incoming().updatedAt == request.time &&
+          isPartyMember(partyId);
+        allow update: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(memberUid) &&
+          memberUid == request.auth.uid &&
+          isValidPartyMember(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().partyId == existing().partyId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'outfitId', 'level', 'ready',
+            'x', 'y', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
+            'finished', 'finishTimeMs', 'emote', 'emoteAt', 'updatedAt'
+          ]) &&
+          isPartyMember(partyId);
+        allow delete: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(memberUid) &&
+          (
+            memberUid == request.auth.uid ||
+            (
+              exists(/databases/$(database)/documents/parties/$(partyId)) &&
+              get(/databases/$(database)/documents/parties/$(partyId)).data.leaderUid == request.auth.uid
+            )
+          );
+      }
+
+      match /messages/{messageId} {
+        allow get: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(messageId) &&
+          isPartyMember(partyId);
+        allow list: if isVerifiedUser() && (request.auth.uid in resource.data.visibleUids);
+        allow create: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(messageId) &&
+          isValidPartyMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().partyId == partyId &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isPartyMember(partyId);
+        allow delete: if isVerifiedUser() && isValidPartyCode(partyId) && isValidId(messageId) &&
+          existing().senderUid == request.auth.uid;
+      }
+    }
+
+    match /partyInvites/{inviteId} {
+      allow get: if isVerifiedUser() && isValidId(inviteId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isVerifiedUser() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(inviteId) &&
+        isValidPartyInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/parties/$(incoming().partyId)) &&
+        exists(/databases/$(database)/documents/runners/$(incoming().toUid));
+      allow update: if isVerifiedUser() && isValidId(inviteId) &&
+        isValidPartyInvite(incoming()) &&
+        existing().status == 'pending' &&
+        existing().toUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (incoming().status == 'accepted' || incoming().status == 'declined');
+      allow delete: if isVerifiedUser() && isValidId(inviteId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /feedback/{entryId} {
+      allow get: if isVerifiedUser() && isValidId(entryId) &&
+        existing().authorUid == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.authorUid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(entryId) &&
+        isValidFeedback(incoming()) &&
+        incoming().id == entryId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(entryId) &&
+        isValidFeedback(incoming()) &&
+        existing().authorUid == request.auth.uid &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['votes', 'status', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(entryId) &&
+        existing().authorUid == request.auth.uid;
+    }
+  }
+}

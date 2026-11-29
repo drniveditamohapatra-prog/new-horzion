@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pause, Volume2, VolumeX, RotateCcw } from 'lucide-react';
+import { PARTY_QUICK_EMOTES, getMutatorDef } from '../game/partyData';
 import { OUTFITS } from '../game/progression';
 import { sound } from '../game/sound';
 import {
   GhostFrame,
   GhostRecord,
+  PartyMemberTelemetry,
+  PartyMutator,
   PlayerSave,
   StageDef,
   StageRunSummary,
@@ -16,6 +19,21 @@ interface GameCanvasProps {
   save: PlayerSave;
   isSpeedRace: boolean;
   raceGhost?: GhostRecord | null;
+  myUid?: string;
+  partyMembers?: PartyMemberTelemetry[];
+  partyMutator?: PartyMutator;
+  onPublishPartyState?: (telemetry: {
+    x: number;
+    y: number;
+    facing: 1 | -1;
+    dashing: boolean;
+    surgeActive: boolean;
+    hp: number;
+    shards: number;
+    finished: boolean;
+    finishTimeMs: number;
+  }) => void;
+  onSendPartyEmote?: (emote: string) => void;
   paused: boolean;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -116,6 +134,7 @@ interface HudSnapshot {
   shards: number;
   totalShards: number;
   keys: number;
+  combo: number;
   timeMs: number;
   dashReady: boolean;
   bossName?: string;
@@ -132,6 +151,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   save,
   isSpeedRace,
   raceGhost,
+  myUid,
+  partyMembers,
+  partyMutator = 'none',
+  onPublishPartyState,
+  onSendPartyEmote,
   paused,
   onTogglePause,
   onToggleMute,
@@ -141,6 +165,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const partyMembersRef = useRef<PartyMemberTelemetry[]>(partyMembers || []);
+  partyMembersRef.current = partyMembers || [];
+  const onPublishPartyStateRef = useRef(onPublishPartyState);
+  onPublishPartyStateRef.current = onPublishPartyState;
 
   const [hud, setHud] = useState<HudSnapshot>({
     hp: 4 + (save.skills.surv_hearts || 0),
@@ -150,6 +178,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     shards: 0,
     totalShards: stage.collectibles.filter((c) => c.kind === 'shard').length,
     keys: 0,
+    combo: 0,
     timeMs: 0,
     dashReady: true,
     bossName: stage.boss?.name,
@@ -240,15 +269,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const isWorldRestored = save.restoredWorlds.includes(stage.worldId);
     const outfit = OUTFITS.find((o) => o.id === save.selectedOutfit) || OUTFITS[0];
 
-    // Derived player stats from skill tree (normalized in Speed Race for fairness!)
+    // Derived player stats from skill tree + Party Synergy + Spice Mutators
     const skillVal = (id: string) => (isSpeedRace ? 1 : save.skills[id] || 0);
+    const teammateCount = Math.max(0, (partyMembersRef.current?.length || 1) - 1);
     const maxHp = 4 + skillVal('surv_hearts');
-    const runSpeed = 325 * (1 + skillVal('vel_speed') * 0.1);
-    const dashCooldownMax = 0.85 - skillVal('vel_cooldown') * 0.14;
-    const airBoostMax = 0.45 + skillVal('vel_airboost') * 0.18;
-    const spinPower = 1 + skillVal('aeth_spin');
-    const surgeChargeMult = 1 + skillVal('aeth_surge') * 0.25;
-    const magnetRadius = 48 + skillVal('aeth_magnet') * 36;
+    const mutSpeedMult = partyMutator === 'turbo_stride' ? 1.25 : 1.0;
+    const mutDashCdMult = partyMutator === 'turbo_stride' ? 0.7 : 1.0;
+    const mutAirMult = partyMutator === 'low_gravity_dash' ? 1.6 : 1.0;
+    const mutSpinBonus = partyMutator === 'titan_clash' ? 1 : 0;
+    const mutSurgeBonus = (partyMutator === 'titan_clash' ? 0.35 : 0) + teammateCount * 0.15;
+    const mutMagnetBonus = partyMutator === 'shard_frenzy' ? 95 : 0;
+
+    const runSpeed = 325 * (1 + skillVal('vel_speed') * 0.1) * mutSpeedMult;
+    const dashCooldownMax = (0.85 - skillVal('vel_cooldown') * 0.14) * mutDashCdMult;
+    const airBoostMax = (0.45 + skillVal('vel_airboost') * 0.18) * mutAirMult;
+    const spinPower = 1 + skillVal('aeth_spin') + mutSpinBonus;
+    const surgeChargeMult = 1 + skillVal('aeth_surge') * 0.25 + mutSurgeBonus;
+    const magnetRadius = 48 + skillVal('aeth_magnet') * 36 + mutMagnetBonus;
     const invulnDuration = 1.1 + skillVal('surv_shield') * 0.35;
     const checkpointHeal = skillVal('surv_checkpoint');
 
@@ -361,6 +398,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const memoriesFound: string[] = [];
     let enemiesDefeated = 0;
     let damageTaken = 0;
+    let combo = 0;
+    let comboTimer = 0;
+    let maxCombo = 0;
+    let partySyncTick = 0;
     let ended = false;
     let hudTick = 0;
 
@@ -617,7 +658,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       if (player.dashTimer <= 0) {
-        const grav = inLowGrav ? 760 : 1440;
+        const grav = inLowGrav || partyMutator === 'low_gravity_dash' ? 760 : 1440;
         player.vy += grav * dt;
 
         if (inUpdraft) {
@@ -829,7 +870,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             if (e.hp <= 0) {
               e.alive = false;
               enemiesDefeated += 1;
-              player.surge = Math.min(100, player.surge + 16 * surgeChargeMult);
+              combo += 1;
+              comboTimer = 3.5;
+              if (combo > maxCombo) maxCombo = combo;
+              const comboBoost = 1 + Math.min(1.0, combo * 0.1);
+              player.surge = Math.min(100, player.surge + 16 * surgeChargeMult * comboBoost);
               triggerShake(4, 0.12);
               spawnParticles(ecx, ecy, 18, theme.accentColor, 230, 0.5);
             }
@@ -1014,8 +1059,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         if (dist < 28) {
           c.collected = true;
           if (c.kind === 'shard') {
-            shardsCollected += 1;
-            player.surge = Math.min(100, player.surge + 7 * surgeChargeMult);
+            const shardVal = partyMutator === 'shard_frenzy' ? 2 : 1;
+            shardsCollected += shardVal;
+            combo += 1;
+            comboTimer = 3.5;
+            if (combo > maxCombo) maxCombo = combo;
+            const comboBoost = 1 + Math.min(1.0, combo * 0.08);
+            player.surge = Math.min(100, player.surge + 7 * surgeChargeMult * comboBoost);
             sound.shard();
             spawnParticles(c.x, c.y, 7, '#38bdf8', 130, 0.35);
           } else if (c.kind === 'key') {
@@ -1028,6 +1078,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             spawnParticles(c.x, c.y, 16, '#c084fc', 180, 0.55);
           }
         }
+      }
+
+      if (comboTimer > 0) {
+        comboTimer = Math.max(0, comboTimer - dt);
+        if (comboTimer <= 0) combo = 0;
       }
 
       // Scarf trail physics
@@ -1081,7 +1136,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const worldJustRestored =
           stage.type === 'BOSS' && !save.restoredWorlds.includes(stage.worldId);
         const xpEarned =
-          120 + shardsCollected * 4 + enemiesDefeated * 12 + (damageTaken === 0 ? 60 : 0);
+          120 +
+          shardsCollected * 4 +
+          enemiesDefeated * 12 +
+          maxCombo * 3 +
+          (damageTaken === 0 ? 60 : 0);
+
+        if (onPublishPartyStateRef.current) {
+          onPublishPartyStateRef.current({
+            x: Math.round(player.x),
+            y: Math.round(player.y),
+            facing: player.facing,
+            dashing: player.dashTimer > 0,
+            surgeActive: player.surgeTimer > 0,
+            hp: player.hp,
+            shards: shardsCollected,
+            finished: true,
+            finishTimeMs: Math.round(elapsedMs),
+          });
+        }
 
         const ghost: GhostRecord = {
           stageId: stage.id,
@@ -1113,6 +1186,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         );
       }
 
+      // Broadcast throttled party telemetry (~7Hz)
+      partySyncTick += dt;
+      if (partySyncTick >= 0.14 && onPublishPartyStateRef.current && !ended) {
+        partySyncTick = 0;
+        onPublishPartyStateRef.current({
+          x: Math.round(player.x),
+          y: Math.round(player.y),
+          facing: player.facing,
+          dashing: player.dashTimer > 0,
+          surgeActive: player.surgeTimer > 0,
+          hp: player.hp,
+          shards: shardsCollected,
+          finished: false,
+          finishTimeMs: 0,
+        });
+      }
+
       // Throttle React HUD sync to ~15fps
       hudTick += dt;
       if (hudTick >= 0.065) {
@@ -1125,6 +1215,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           shards: shardsCollected,
           totalShards,
           keys: keysFound.length,
+          combo,
           timeMs: Math.round(elapsedMs),
           dashReady: player.dashCooldown <= 0,
           bossName: boss?.name,
@@ -1390,6 +1481,52 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.restore();
       }
 
+      // Live Party Teammates (real-time synced ghosts with outfits & emotes)
+      const nowMs = Date.now();
+      for (const mate of partyMembersRef.current) {
+        if (myUid && mate.uid === myUid) continue;
+        const mateOutfit = OUTFITS.find((o) => o.id === mate.outfitId) || OUTFITS[0];
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        // Flowing scarf
+        ctx.strokeStyle = mateOutfit.scarfColor;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(mate.x + 14 - mate.facing * 6, mate.y + 16);
+        ctx.lineTo(mate.x + 14 - mate.facing * 24, mate.y + 18 + Math.sin(worldTime * 10) * 3);
+        ctx.stroke();
+
+        // Body
+        ctx.fillStyle = mate.surgeActive ? '#f59e0b' : mateOutfit.primaryColor;
+        ctx.fillRect(mate.x + 4, mate.y + 12, 20, 28);
+        ctx.beginPath();
+        ctx.arc(mate.x + 14, mate.y + 8, 9, 0, Math.PI * 2);
+        ctx.fill();
+        // Eye visor
+        ctx.fillStyle = mateOutfit.glowColor;
+        ctx.fillRect(mate.x + (mate.facing === 1 ? 15 : 8), mate.y + 6, 5, 3);
+
+        // Callsign badge
+        ctx.font = 'bold 11px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        const label = mate.displayName.slice(0, 14);
+        const tw = ctx.measureText(label).width + 10;
+        ctx.fillRect(mate.x + 14 - tw / 2, mate.y - 22, tw, 15);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(label, mate.x + 14, mate.y - 11);
+
+        // Quick emote bubble (3.5s)
+        if (mate.emote && nowMs - mate.emoteAt < 3500) {
+          const emW = ctx.measureText(mate.emote).width + 12;
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(mate.x + 14 - emW / 2, mate.y - 42, emW, 17);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(mate.emote, mate.x + 14, mate.y - 30);
+        }
+        ctx.restore();
+      }
+
       // Enemies
       for (const e of enemies) {
         if (!e.alive) continue;
@@ -1544,7 +1681,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [stage, save, isSpeedRace, raceGhost, restartToken, onStageClear, onGameOver]);
+  }, [stage, save, isSpeedRace, raceGhost, partyMutator, myUid, restartToken, onStageClear, onGameOver]);
 
   const formatTime = (ms: number) => {
     const totalSec = ms / 1000;
@@ -1611,6 +1748,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             <div className="font-mono tabular-nums text-slate-100 font-semibold">
               {formatTime(hud.timeMs)}
             </div>
+            {hud.combo >= 2 && (
+              <div className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono text-xs font-semibold">
+                {hud.combo}x Combo
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -1642,6 +1784,46 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Party Live Progress & Quick Emotes Strip */}
+      {partyMembers && partyMembers.length > 0 && (
+        <div className="w-full flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 mb-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <span className={`font-semibold ${getMutatorDef(partyMutator).accentClass}`}>
+              Party ({partyMembers.length}) · {getMutatorDef(partyMutator).name}
+            </span>
+            {partyMembers
+              .filter((m) => !myUid || m.uid !== myUid)
+              .map((m) => {
+                const pct = m.finished
+                  ? 100
+                  : Math.max(0, Math.min(99, Math.round((m.x / Math.max(1, stage.goal.x)) * 100)));
+                return (
+                  <span key={m.uid} className="text-slate-300 font-mono tabular-nums truncate">
+                    {m.displayName}:{' '}
+                    <strong className={m.finished ? 'text-emerald-400' : 'text-sky-300'}>
+                      {m.finished ? 'Goal!' : `${pct}%`}
+                    </strong>
+                  </span>
+                );
+              })}
+          </div>
+          {onSendPartyEmote && (
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {PARTY_QUICK_EMOTES.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => onSendPartyEmote(em)}
+                  className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-amber-300"
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Boss Health Bar (only during Boss encounters) */}
       {hud.bossName && hud.bossMaxHp && (

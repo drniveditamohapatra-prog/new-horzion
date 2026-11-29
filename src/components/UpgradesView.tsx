@@ -1,11 +1,15 @@
 import React, { useRef, useState } from 'react';
-import { Check, ArrowUpCircle, Download, Save, Upload } from 'lucide-react';
+import { Check, ArrowUpCircle, Download, LogOut, Save, Upload } from 'lucide-react';
 import { OUTFITS, parseImportedSave, SKILL_TREE } from '../game/progression';
 import { sound } from '../game/sound';
 import { ControlPreset, PlayerSave } from '../game/types';
 
 interface UpgradesViewProps {
   save: PlayerSave;
+  displayName?: string;
+  accountEmail?: string;
+  friendCode?: string;
+  onSignOut?: () => void;
   onUpgradeSkill: (skillId: string) => void;
   onUnlockOrSelectOutfit: (outfitId: string) => void;
   onUpdateSettings: (patch: Partial<PlayerSave['settings']>) => void;
@@ -16,6 +20,10 @@ interface UpgradesViewProps {
 
 export const UpgradesView: React.FC<UpgradesViewProps> = ({
   save,
+  displayName,
+  accountEmail,
+  friendCode,
+  onSignOut,
   onUpgradeSkill,
   onUnlockOrSelectOutfit,
   onUpdateSettings,
@@ -373,7 +381,9 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
         <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-xs text-slate-300">
-              Campaign progress, unlocked cutscenes, outfits, and ghost records are saved automatically in your browser.
+              {displayName
+                ? `Cloud synced for ${displayName} (${accountEmail || 'Verified Account'}) · Friend Code: ${friendCode || '------'}`
+                : 'Campaign progress, unlocked cutscenes, outfits, and ghost records sync to your account.'}
             </p>
             <p className="text-xs text-slate-500">
               {saveFeedback ? (
@@ -381,7 +391,7 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
               ) : save.lastSavedAt ? (
                 `Last saved: ${new Date(save.lastSavedAt).toLocaleString()}`
               ) : (
-                'Auto-save active'
+                'Cloud auto-save active'
               )}
             </p>
           </div>
@@ -445,6 +455,16 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
                 className="px-3.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-400 text-xs font-medium"
               >
                 Reset Save
+              </button>
+            )}
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-800/60 text-rose-200 text-xs font-medium transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
               </button>
             )}
           </div>

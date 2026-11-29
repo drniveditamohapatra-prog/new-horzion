@@ -9,6 +9,7 @@ export type GameScreen =
   | 'UPGRADES'
   | 'CODEX'
   | 'SPEED_RACE'
+  | 'SOCIAL_PARTY'
   | 'HELP_FEEDBACK';
 
 export type WorldId = 1 | 2 | 3 | 4 | 5;
@@ -269,3 +270,91 @@ export interface StageRunSummary {
   worldJustRestored: boolean;
   isFinalBoss: boolean;
 }
+
+export type PartyMutator =
+  | 'none'
+  | 'turbo_stride'
+  | 'shard_frenzy'
+  | 'titan_clash'
+  | 'low_gravity_dash';
+
+export interface PublicRunner {
+  uid: string;
+  displayName: string;
+  friendCode: string;
+  selectedOutfit: string;
+  level: number;
+  restoredWorldsCount: number;
+  achievementPoints: number;
+  aetherShards: number;
+  activePartyId: string;
+  statusText: string;
+}
+
+export interface FriendRequestRecord {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  fromOutfit: string;
+  fromLevel: number;
+  toUid: string;
+  toName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAtMs: number;
+}
+
+export interface PartyRoomRecord {
+  partyCode: string;
+  leaderUid: string;
+  leaderName: string;
+  name: string;
+  stageId: string;
+  renderMode: RenderMode;
+  mutator: PartyMutator;
+  status: 'lobby' | 'playing' | 'disbanded';
+  runId: number;
+  memberUids: string[];
+}
+
+export interface PartyMemberTelemetry {
+  uid: string;
+  partyId: string;
+  displayName: string;
+  outfitId: string;
+  level: number;
+  ready: boolean;
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  dashing: boolean;
+  surgeActive: boolean;
+  hp: number;
+  shards: number;
+  finished: boolean;
+  finishTimeMs: number;
+  emote: string;
+  emoteAt: number;
+}
+
+export interface PartyMessageRecord {
+  id: string;
+  partyId: string;
+  senderUid: string;
+  senderName: string;
+  text: string;
+  kind: 'chat' | 'callout';
+  visibleUids: string[];
+  createdAtMs: number;
+}
+
+export interface PartyInviteRecord {
+  id: string;
+  partyId: string;
+  partyName: string;
+  fromUid: string;
+  fromName: string;
+  toUid: string;
+  stageName: string;
+  status: 'pending' | 'accepted' | 'declined';
+}
+

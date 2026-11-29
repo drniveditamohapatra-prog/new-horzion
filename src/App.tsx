@@ -1,14 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, Box, Film, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { ArrowRight, Box, Film, Play, RotateCcw, Users, Volume2, VolumeX } from 'lucide-react';
+import { AuthGate } from './components/AuthGate';
 import { CinematicCutscene } from './components/CinematicCutscene';
 import { CodexView } from './components/CodexView';
 import { Game3DCanvas } from './components/Game3DCanvas';
 import { GameCanvas } from './components/GameCanvas';
 import { HelpFeedbackView } from './components/HelpFeedbackView';
 import { TITLE_HERO_IMAGE } from './components/Portraits';
+import { SocialPartyView } from './components/SocialPartyView';
 import { SpeedRaceView } from './components/SpeedRaceView';
 import { UpgradesView } from './components/UpgradesView';
 import { WorldMapView } from './components/WorldMapView';
+import { auth } from './firebase';
 import {
   ACHIEVEMENTS,
   loadSave,
@@ -21,16 +25,41 @@ import {
 import { MusicTrack, sound } from './game/sound';
 import {
   DialogueLine,
+  FriendRequestRecord,
   GameScreen,
   GhostRecord,
+  PartyInviteRecord,
+  PartyMemberTelemetry,
+  PartyMessageRecord,
+  PartyRoomRecord,
   PlayerSave,
+  PublicRunner,
   StageDef,
   StageRunSummary,
 } from './game/types';
 import { getChampionGhost, PROLOGUE_SCENES, STAGES } from './game/worldData';
+import {
+  EnsuredAccount,
+  ensureUserAccount,
+  normalizeCodeInput,
+  subscribeFriendships,
+  subscribeIncomingPartyInvites,
+  subscribeMyActiveParties,
+  subscribePartyDetails,
+  syncCloudSave,
+  updateMyPartyMemberState,
+  updatePartyConfig,
+} from './services/firebaseSocial';
 
 export default function App() {
+  const [authUser, setAuthUser] = useState<User | null | undefined>(undefined);
+  const [account, setAccount] = useState<EnsuredAccount | null>(null);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
   const [save, setSave] = useState<PlayerSave>(() => loadSave());
+  const [cloudReady, setCloudReady] = useState(false);
+
   const [screen, setScreen] = useState<GameScreen>('TITLE_MENU');
   const [activeStage, setActiveStage] = useState<StageDef>(STAGES[0]);
   const [isSpeedRace, setIsSpeedRace] = useState(false);
@@ -38,12 +67,140 @@ export default function App() {
   const [paused, setPaused] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
+  // Social & Party real-time state
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequestRecord[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestRecord[]>([]);
+  const [friends, setFriends] = useState<Array<{ requestId: string; runner: PublicRunner }>>([]);
+  const [activeParty, setActiveParty] = useState<PartyRoomRecord | null>(null);
+  const [partyMembers, setPartyMembers] = useState<PartyMemberTelemetry[]>([]);
+  const [partyMessages, setPartyMessages] = useState<PartyMessageRecord[]>([]);
+  const [partyInvites, setPartyInvites] = useState<PartyInviteRecord[]>([]);
+  const [activePartyRunId, setActivePartyRunId] = useState<number>(0);
+
+  const [pendingFriendCode, setPendingFriendCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('friend');
+    const norm = raw ? normalizeCodeInput(raw) : '';
+    return norm.length >= 6 ? norm : null;
+  });
+  const [pendingPartyCode, setPendingPartyCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('party');
+    const norm = raw ? normalizeCodeInput(raw).slice(0, 6) : '';
+    return norm.length === 6 ? norm : null;
+  });
+
+  const lastLaunchedRunRef = useRef<number>(0);
+
   // Story cutscene state
   const [cutsceneTitle, setCutsceneTitle] = useState('Aetheria');
   const [dialogueQueue, setDialogueQueue] = useState<DialogueLine[]>([]);
   const [afterDialogueScreen, setAfterDialogueScreen] = useState<GameScreen>('PLAYING');
   const [lastSummary, setLastSummary] = useState<StageRunSummary | null>(null);
   const [newlyUnlockedAchs, setNewlyUnlockedAchs] = useState<string[]>([]);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user);
+      setAccountError(null);
+      if (!user) {
+        setAccount(null);
+        setCloudReady(false);
+        setActiveParty(null);
+        setPartyMembers([]);
+        setPartyMessages([]);
+        setFriends([]);
+        return;
+      }
+
+      setAccountLoading(true);
+      try {
+        const local = loadSave();
+        const ensured = await ensureUserAccount(user, local);
+        setAccount(ensured);
+        setSave(ensured.save);
+        persistSave(ensured.save);
+        setCloudReady(true);
+
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('friend') || params.get('party')) {
+          setScreen('SOCIAL_PARTY');
+        }
+      } catch (err) {
+        setAccountError(
+          err instanceof Error ? err.message : 'Failed to load player account.'
+        );
+      } finally {
+        setAccountLoading(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Attach real-time Firestore listeners once authenticated & account ready
+  useEffect(() => {
+    if (!account) return;
+    const unsubFriends = subscribeFriendships(account.uid, ({ incoming, outgoing, friends: fl }) => {
+      setIncomingRequests(incoming);
+      setOutgoingRequests(outgoing);
+      setFriends(fl);
+    });
+    const unsubParty = subscribeMyActiveParties(account.uid, (party) => {
+      setActiveParty(party);
+      if (!party) {
+        setPartyMembers([]);
+        setPartyMessages([]);
+        setActivePartyRunId(0);
+      }
+    });
+    const unsubInvites = subscribeIncomingPartyInvites(account.uid, setPartyInvites);
+    return () => {
+      unsubFriends();
+      unsubParty();
+      unsubInvites();
+    };
+  }, [account]);
+
+  // Subscribe to party members & messages when in an active party
+  const memberKey = activeParty?.memberUids.join(',') || '';
+  useEffect(() => {
+    if (!account || !activeParty) return;
+    const unsub = subscribePartyDetails(
+      activeParty.partyCode,
+      account.uid,
+      activeParty.memberUids,
+      setPartyMembers,
+      setPartyMessages
+    );
+    return () => unsub();
+  }, [account, activeParty?.partyCode, memberKey]);
+
+  // Auto-launch synced Party Runs when leader triggers runId
+  useEffect(() => {
+    if (!activeParty || !account) return;
+    if (activeParty.status === 'playing' && activeParty.runId > lastLaunchedRunRef.current) {
+      lastLaunchedRunRef.current = activeParty.runId;
+      const partyStage = STAGES.find((s) => s.id === activeParty.stageId) || STAGES[0];
+      sound.uiClick();
+      setActivePartyRunId(activeParty.runId);
+      setActiveStage(partyStage);
+      setIsSpeedRace(false);
+      setRaceGhost(null);
+      setPaused(false);
+      setLastSummary(null);
+      setNewlyUnlockedAchs([]);
+      setScreen('PLAYING');
+      void updateMyPartyMemberState(activeParty.partyCode, account.uid, {
+        x: partyStage.spawn.x,
+        y: partyStage.spawn.y,
+        hp: 4 + (save.skills.surv_hearts || 0),
+        shards: 0,
+        finished: false,
+        finishTimeMs: 0,
+      });
+    }
+  }, [activeParty, account, save.skills.surv_hearts]);
 
   // Unlock Web Audio on first user interaction
   useEffect(() => {
@@ -61,6 +218,32 @@ export default function App() {
     sound.setMusicMuted(Boolean(save.settings.musicMuted));
     persistSave(save);
   }, [save]);
+
+  // Debounced cloud sync whenever save, activeParty, or account updates
+  useEffect(() => {
+    if (!cloudReady || !account) return;
+    const partyCode = activeParty?.partyCode || '';
+    const statusText = partyCode
+      ? screen === 'PLAYING'
+        ? `Party Run · ${activeStage.name}`
+        : `In Party ${partyCode}`
+      : screen === 'PLAYING'
+        ? `Exploring ${activeStage.name}`
+        : 'Online in Aetheria';
+
+    const timer = window.setTimeout(() => {
+      void syncCloudSave(
+        account.uid,
+        account.displayName,
+        account.friendCode,
+        save,
+        partyCode,
+        statusText
+      );
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+  }, [save, cloudReady, account, activeParty?.partyCode, screen, activeStage.name]);
 
   useEffect(() => {
     const flushSave = () => persistSave(save);
@@ -223,9 +406,11 @@ export default function App() {
           ghosts: { ...prev.ghosts },
         };
 
-        // Award shards & XP
-        next.aetherShards += summary.shardsCollected;
-        next.xp += summary.xpEarned;
+        // Award shards & XP (including Co-op Party Synergy bonus when playing with teammates!)
+        const partyBonusShards =
+          activeParty && partyMembers.length > 1 && activePartyRunId > 0 ? 20 : 0;
+        next.aetherShards += summary.shardsCollected + partyBonusShards;
+        next.xp += summary.xpEarned + (partyBonusShards > 0 ? 45 : 0);
         next.level = 1 + Math.floor(next.xp / 250);
 
         // Save stage best record
@@ -371,14 +556,82 @@ export default function App() {
     });
   };
 
-  const inGameplay = screen === 'PLAYING' || screen === 'PAUSED' || screen === 'GAME_OVER' || screen === 'STAGE_CLEAR' || screen === 'STORY_CUTSCENE';
+  const inPartyPlay = Boolean(activeParty && activePartyRunId > 0);
+  const effectiveRenderMode =
+    inPartyPlay && activeParty ? activeParty.renderMode : save.settings.renderMode;
+  const socialAlerts = incomingRequests.length + partyInvites.length;
+
+  const handlePublishPartyTelemetry = useCallback(
+    (telemetry: {
+      x: number;
+      y: number;
+      facing: 1 | -1;
+      dashing: boolean;
+      surgeActive: boolean;
+      hp: number;
+      shards: number;
+      finished: boolean;
+      finishTimeMs: number;
+    }) => {
+      if (!account || !activeParty) return;
+      void updateMyPartyMemberState(activeParty.partyCode, account.uid, telemetry);
+    },
+    [account, activeParty]
+  );
+
+  const handleSendQuickEmote = useCallback(
+    (emote: string) => {
+      if (!account || !activeParty) return;
+      sound.uiClick();
+      void updateMyPartyMemberState(activeParty.partyCode, account.uid, {
+        emote,
+        emoteAt: Date.now(),
+      });
+    },
+    [account, activeParty]
+  );
+
+  // Mandatory Auth Gate before playing or accessing the game
+  if (authUser === undefined || accountLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <p className="text-xs font-medium text-amber-400">Project New Horizon: Aetheria</p>
+          <p className="text-sm text-slate-300">Connecting your Runner Account...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser || !account) {
+    return (
+      <div className="min-h-screen bg-slate-950">
+        {accountError && (
+          <div className="bg-rose-950 border-b border-rose-800 px-4 py-2.5 text-center text-xs text-rose-200">
+            {accountError}
+          </div>
+        )}
+        <AuthGate
+          pendingFriendCode={pendingFriendCode}
+          pendingPartyCode={pendingPartyCode}
+        />
+      </div>
+    );
+  }
+
+  const inGameplay =
+    screen === 'PLAYING' ||
+    screen === 'PAUSED' ||
+    screen === 'GAME_OVER' ||
+    screen === 'STAGE_CLEAR' ||
+    screen === 'STORY_CUTSCENE';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col overflow-x-clip">
       {/* Clean 3-Zone Top Bar Contract (shown in menu/hub views) */}
       {!inGameplay && (
         <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800/80">
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 sm:gap-8">
+          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 sm:gap-6">
             <button
               type="button"
               onClick={() => setScreen('TITLE_MENU')}
@@ -387,7 +640,7 @@ export default function App() {
               Project New Horizon
             </button>
 
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+            <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-sm font-medium text-slate-300">
               <button
                 type="button"
                 onClick={() => setScreen('WORLD_MAP')}
@@ -396,6 +649,20 @@ export default function App() {
                 }`}
               >
                 World Map
+              </button>
+              <button
+                type="button"
+                onClick={() => setScreen('SOCIAL_PARTY')}
+                className={`inline-flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  screen === 'SOCIAL_PARTY' ? 'text-amber-400 underline underline-offset-8' : ''
+                }`}
+              >
+                <span>Party & Friends</span>
+                {(socialAlerts > 0 || activeParty) && (
+                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-bold">
+                    {socialAlerts > 0 ? socialAlerts : activeParty?.memberUids.length}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -431,15 +698,24 @@ export default function App() {
                   screen === 'HELP_FEEDBACK' ? 'text-amber-400 underline underline-offset-8' : ''
                 }`}
               >
-                Help & Feedback
+                Help
               </button>
             </nav>
 
-            <div className="shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setScreen('SOCIAL_PARTY')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+                title={`Signed in as ${account.displayName} (${account.friendCode})`}
+              >
+                <Users className="w-3.5 h-3.5 text-sky-400" />
+                <span className="max-w-[96px] truncate">{account.displayName}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => launchStage(getNextCampaignStage(), false)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 {Object.keys(save.completedStages).length > 0 ? 'Continue' : 'Play Now'}
@@ -448,7 +724,7 @@ export default function App() {
           </div>
 
           {/* Mobile Nav Row (fits cleanly on 320px+ without horizontal swipe) */}
-          <div className="md:hidden grid grid-cols-5 gap-1 px-3 pb-2.5 text-center text-xs font-medium text-slate-300">
+          <div className="md:hidden grid grid-cols-6 gap-1 px-2.5 pb-2.5 text-center text-[11px] font-medium text-slate-300">
             <button
               type="button"
               onClick={() => setScreen('WORLD_MAP')}
@@ -460,12 +736,21 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setScreen('SOCIAL_PARTY')}
+              className={`py-1.5 rounded-lg whitespace-nowrap ${
+                screen === 'SOCIAL_PARTY' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
+              }`}
+            >
+              Party{socialAlerts > 0 ? ` (${socialAlerts})` : ''}
+            </button>
+            <button
+              type="button"
               onClick={() => setScreen('UPGRADES')}
               className={`py-1.5 rounded-lg whitespace-nowrap ${
                 screen === 'UPGRADES' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
               }`}
             >
-              Upgrades
+              Shop
             </button>
             <button
               type="button"
@@ -694,6 +979,10 @@ export default function App() {
         <main className="flex-1">
           <UpgradesView
             save={save}
+            displayName={account.displayName}
+            accountEmail={account.email}
+            friendCode={account.friendCode}
+            onSignOut={() => void signOut(auth)}
             onUpgradeSkill={handleUpgradeSkill}
             onUnlockOrSelectOutfit={handleOutfitAction}
             onUpdateSettings={(patch) =>
@@ -704,11 +993,17 @@ export default function App() {
               }))
             }
             onManualSave={() => {
-              setSave((prev) => {
-                const updated = { ...prev, lastSavedAt: new Date().toISOString() };
-                persistSave(updated);
-                return updated;
-              });
+              const updated = { ...save, lastSavedAt: new Date().toISOString() };
+              persistSave(updated);
+              setSave(updated);
+              void syncCloudSave(
+                account.uid,
+                account.displayName,
+                account.friendCode,
+                updated,
+                activeParty?.partyCode || '',
+                'Cloud Saved'
+              );
             }}
             onImportSave={(imported) => {
               persistSave(imported);
@@ -731,6 +1026,36 @@ export default function App() {
         </main>
       )}
 
+      {screen === 'SOCIAL_PARTY' && (
+        <main className="flex-1">
+          <SocialPartyView
+            uid={account.uid}
+            displayName={account.displayName}
+            friendCode={account.friendCode}
+            save={save}
+            incomingRequests={incomingRequests}
+            outgoingRequests={outgoingRequests}
+            friends={friends}
+            activeParty={activeParty}
+            partyMembers={partyMembers}
+            partyMessages={partyMessages}
+            partyInvites={partyInvites}
+            initialFriendCode={pendingFriendCode}
+            initialPartyCode={pendingPartyCode}
+            onDisplayNameChanged={(newName) =>
+              setAccount((prev) => (prev ? { ...prev, displayName: newName } : prev))
+            }
+            onClearPendingUrlCodes={() => {
+              setPendingFriendCode(null);
+              setPendingPartyCode(null);
+              if (window.location.search) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
+            }}
+          />
+        </main>
+      )}
+
       {screen === 'CODEX' && (
         <main className="flex-1">
           <CodexView save={save} onReplayCutscene={handleReplayCutscene} />
@@ -739,7 +1064,7 @@ export default function App() {
 
       {screen === 'HELP_FEEDBACK' && (
         <main className="flex-1">
-          <HelpFeedbackView />
+          <HelpFeedbackView uid={account.uid} displayName={account.displayName} />
         </main>
       )}
 
@@ -750,6 +1075,7 @@ export default function App() {
             <span className="truncate min-w-0">
               World {activeStage.worldId} · {activeStage.name}
               {isSpeedRace && raceGhost ? ` · Racing ${raceGhost.runnerName}` : ''}
+              {inPartyPlay && activeParty ? ` · Party ${activeParty.partyCode}` : ''}
             </span>
             <div className="flex items-center gap-3 shrink-0">
               <button
@@ -765,33 +1091,39 @@ export default function App() {
                   }));
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  save.settings.renderMode === '3d'
+                  effectiveRenderMode === '3d'
                     ? 'bg-sky-500 text-slate-950'
                     : 'bg-slate-800 hover:bg-slate-700 text-sky-300'
                 }`}
               >
                 <Box className="w-3.5 h-3.5" />
-                {save.settings.renderMode === '3d' ? '3D Mode' : 'Play in 3D'}
+                {effectiveRenderMode === '3d' ? '3D Mode' : 'Play in 3D'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setPaused(false);
-                  setScreen('WORLD_MAP');
+                  setActivePartyRunId(0);
+                  setScreen(activeParty ? 'SOCIAL_PARTY' : 'WORLD_MAP');
                 }}
                 className="hover:text-white transition-colors whitespace-nowrap shrink-0"
               >
-                Exit to World Map
+                {activeParty ? 'Return to Party' : 'Exit to World Map'}
               </button>
             </div>
           </div>
 
-          {save.settings.renderMode === '3d' ? (
+          {effectiveRenderMode === '3d' ? (
             <Game3DCanvas
               stage={activeStage}
               save={save}
               isSpeedRace={isSpeedRace}
               raceGhost={raceGhost}
+              myUid={account.uid}
+              partyMembers={inPartyPlay ? partyMembers : undefined}
+              partyMutator={inPartyPlay && activeParty ? activeParty.mutator : 'none'}
+              onPublishPartyState={inPartyPlay ? handlePublishPartyTelemetry : undefined}
+              onSendPartyEmote={inPartyPlay ? handleSendQuickEmote : undefined}
               paused={paused}
               onTogglePause={() => setPaused((p) => !p)}
               onToggleMute={() =>
@@ -815,6 +1147,11 @@ export default function App() {
               save={save}
               isSpeedRace={isSpeedRace}
               raceGhost={raceGhost}
+              myUid={account.uid}
+              partyMembers={inPartyPlay ? partyMembers : undefined}
+              partyMutator={inPartyPlay && activeParty ? activeParty.mutator : 'none'}
+              onPublishPartyState={inPartyPlay ? handlePublishPartyTelemetry : undefined}
+              onSendPartyEmote={inPartyPlay ? handleSendQuickEmote : undefined}
               paused={paused}
               onTogglePause={() => setPaused((p) => !p)}
               onToggleMute={() =>
@@ -850,10 +1187,24 @@ export default function App() {
                   >
                     Restart Stage
                   </button>
+                  {activeParty && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaused(false);
+                        setActivePartyRunId(0);
+                        setScreen('SOCIAL_PARTY');
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
+                    >
+                      Return to Party Lobby
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setPaused(false);
+                      setActivePartyRunId(0);
                       setScreen('WORLD_MAP');
                     }}
                     className="w-full py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-medium text-sm"
@@ -983,6 +1334,29 @@ export default function App() {
               </div>
             )}
 
+            {inPartyPlay && partyMembers.length > 0 && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-amber-300">
+                    Squad Results {partyMembers.length > 1 ? '(+20 Co-op Bonus Shards)' : ''}
+                  </span>
+                  <span className="text-slate-400">Party {activeParty?.partyCode}</span>
+                </div>
+                <div className="space-y-1.5 text-xs">
+                  {partyMembers.map((m) => (
+                    <div key={m.uid} className="flex items-center justify-between text-slate-200">
+                      <span className="font-medium truncate">
+                        {m.displayName} {m.uid === account.uid ? '(You)' : ''}
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-300">
+                        {m.finished ? `${(m.finishTimeMs / 1000).toFixed(2)}s` : `${m.shards} shards · Racing`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {(() => {
               const nextStage = getNextPlayableStage(activeStage);
               return (
@@ -1012,9 +1386,27 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5">
+                      {activeParty && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (activeParty.leaderUid === account.uid) {
+                              await updatePartyConfig(activeParty.partyCode, { status: 'lobby' });
+                            }
+                            setActivePartyRunId(0);
+                            setScreen('SOCIAL_PARTY');
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-semibold whitespace-nowrap shrink-0"
+                        >
+                          Party Lobby
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setScreen('WORLD_MAP')}
+                        onClick={() => {
+                          setActivePartyRunId(0);
+                          setScreen('WORLD_MAP');
+                        }}
                         className={`px-4 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 ${
                           nextStage
                             ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
@@ -1068,9 +1460,24 @@ export default function App() {
                 <RotateCcw className="w-4 h-4" />
                 Try Again
               </button>
+              {activeParty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePartyRunId(0);
+                    setScreen('SOCIAL_PARTY');
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-semibold"
+                >
+                  Party Lobby
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setScreen('WORLD_MAP')}
+                onClick={() => {
+                  setActivePartyRunId(0);
+                  setScreen('WORLD_MAP');
+                }}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium"
               >
                 World Map

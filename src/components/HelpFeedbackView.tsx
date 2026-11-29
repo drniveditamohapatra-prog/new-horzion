@@ -12,75 +12,70 @@ import {
 } from 'lucide-react';
 import { sound } from '../game/sound';
 import { FeedbackEntry } from '../game/types';
+import {
+  createCloudFeedback,
+  deleteCloudFeedback,
+  subscribeMyFeedback,
+  updateCloudFeedback,
+} from '../services/firebaseSocial';
 
-const FEEDBACK_STORAGE_KEY = 'pnh_aetheria_feedback_v1';
-
-function loadFeedbackEntries(): FeedbackEntry[] {
-  try {
-    const raw = localStorage.getItem(FEEDBACK_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveFeedbackEntries(entries: FeedbackEntry[]): void {
-  try {
-    localStorage.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+interface HelpFeedbackViewProps {
+  uid: string;
+  displayName: string;
 }
 
 const HELP_TOPICS = [
   {
+    title: 'Player Accounts & Cloud Save',
+    body: 'Every player signs in with Google to unlock their Runner Callsign, unique Friend Code, and automatic cloud sync across devices.',
+  },
+  {
+    title: 'Friends, Parties & Spice Mutators',
+    body: 'Open Party & Friends to add teammates by Friend Code, chat in lobby rooms, pick a Spice Mutator (Turbo Overdrive, Shard Storm, Boss Blitz, Cosmic Low-G), and race together in 2D or 3D.',
+  },
+  {
     title: 'Switching Between 2D & 3D Mode',
-    body: 'Use the 3D Mode button on the Title Menu, World Map, or top gameplay bar to play any of the 15 stages in real-time Three.js 3D. You can switch back to 2D Classic anytime without losing your stage progress.',
+    body: 'Use the 3D Mode button on the Title Menu, World Map, or top gameplay bar to play any of the 15 stages in real-time Three.js 3D without losing progress.',
   },
   {
-    title: 'Movement, Abilities & Bosses',
-    body: 'Move with A/D or Arrow keys, jump or double-jump with Space (hold Space midair for Air Boost), Velocity Dash with Shift/K to smash amber barriers, Energy Spin with X/J to deflect enemy bolts, and unleash Aether Surge with Z/L at 100%.',
-  },
-  {
-    title: 'Mobile & Touch Controls',
-    body: 'On phones and tablets, touch buttons appear automatically below the game screen. You can also toggle On-Screen Touch Pad anytime in Upgrades -> Controls & Accessibility.',
-  },
-  {
-    title: 'Saving & Moving Progress Across Devices',
-    body: 'Your shards, skills, outfits, unlocked cutscenes, and ghost records auto-save in your browser. Use Save Now, Export Save, and Import Save in Upgrades to carry your progress between devices or deployments.',
+    title: 'Movement, Abilities & Combos',
+    body: 'Move with A/D or Arrow keys, double-jump/Air Boost with Space, Velocity Dash with Shift/K, Energy Spin with X/J, and unleash Aether Surge with Z/L. Chain pickups & defeats quickly to build Combo multipliers!',
   },
 ];
 
 const BUG_AREAS = [
   '2D Gameplay',
   '3D Mode',
+  'Party & Friends',
   'Cutscenes & Music',
   'Controls & Mobile',
-  'World Map & Upgrades',
-  'Saving & Codex',
+  'Accounts & Cloud Save',
 ];
 
 const BUG_TAGS = ['Minor', 'Major', 'Blocking'];
-const IDEA_TAGS = ['New Feature', '3D Enhancement', 'New Level / Boss', 'Quality of Life'];
+const IDEA_TAGS = ['New Feature', '3D Enhancement', 'Party Mode', 'New Level / Boss'];
 
-export const HelpFeedbackView: React.FC = () => {
+export const HelpFeedbackView: React.FC<HelpFeedbackViewProps> = ({ uid, displayName }) => {
   const [activeKind, setActiveKind] = useState<'bug' | 'idea'>('bug');
   const [filterKind, setFilterKind] = useState<'all' | 'bug' | 'idea'>('all');
-  const [entries, setEntries] = useState<FeedbackEntry[]>(() => loadFeedbackEntries());
+  const [entries, setEntries] = useState<FeedbackEntry[]>([]);
 
   const [title, setTitle] = useState('');
   const [area, setArea] = useState(BUG_AREAS[0]);
   const [tag, setTag] = useState(BUG_TAGS[0]);
   const [description, setDescription] = useState('');
-  const [author, setAuthor] = useState('');
+  const [author, setAuthor] = useState(displayName);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    saveFeedbackEntries(entries);
-  }, [entries]);
+    setAuthor(displayName);
+  }, [displayName]);
+
+  useEffect(() => {
+    const unsub = subscribeMyFeedback(uid, setEntries);
+    return () => unsub();
+  }, [uid]);
 
   const handleKindSwitch = (kind: 'bug' | 'idea') => {
     sound.uiClick();
@@ -88,55 +83,46 @@ export const HelpFeedbackView: React.FC = () => {
     setTag(kind === 'bug' ? BUG_TAGS[0] : IDEA_TAGS[0]);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !description.trim()) return;
 
-    const newEntry: FeedbackEntry = {
-      id: `fb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    sound.rareCollectible();
+    await createCloudFeedback(uid, {
       kind: activeKind,
       title: title.trim(),
       area,
       tag,
       description: description.trim(),
-      author: author.trim() || 'Aetheria Runner',
-      createdAt: new Date().toISOString(),
-      votes: 1,
-      status: 'Open',
-    };
-
-    sound.rareCollectible();
-    setEntries((prev) => [newEntry, ...prev]);
+      author: author.trim() || displayName,
+    });
     setTitle('');
     setDescription('');
     setSubmittedNotice(
-      activeKind === 'bug' ? 'Bug report logged below.' : 'Idea saved to the feedback board.'
+      activeKind === 'bug' ? 'Bug report saved to your account.' : 'Idea saved to your account.'
     );
     window.setTimeout(() => setSubmittedNotice(null), 3000);
   };
 
-  const handleUpvote = (id: string) => {
+  const handleUpvote = async (id: string) => {
+    const current = entries.find((item) => item.id === id);
+    if (!current) return;
     sound.uiClick();
-    setEntries((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, votes: item.votes + 1 } : item))
-    );
+    await updateCloudFeedback(id, { votes: current.votes + 1 });
   };
 
-  const handleCycleStatus = (id: string) => {
+  const handleCycleStatus = async (id: string) => {
+    const current = entries.find((item) => item.id === id);
+    if (!current) return;
     sound.uiClick();
     const order: FeedbackEntry['status'][] = ['Open', 'Planned', 'Resolved'];
-    setEntries((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        const nextStatus = order[(order.indexOf(item.status) + 1) % order.length];
-        return { ...item, status: nextStatus };
-      })
-    );
+    const nextStatus = order[(order.indexOf(current.status) + 1) % order.length];
+    await updateCloudFeedback(id, { status: nextStatus });
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     sound.uiClick();
-    setEntries((prev) => prev.filter((item) => item.id !== id));
+    await deleteCloudFeedback(id);
   };
 
   const handleCopyReport = async (item: FeedbackEntry) => {
@@ -368,7 +354,7 @@ export const HelpFeedbackView: React.FC = () => {
               Bugs & Ideas Board
             </h2>
             <p className="text-sm text-slate-400">
-              All submitted reports and ideas are saved locally so you can track, upvote, or export them.
+              All submitted reports and ideas sync to your account so you can track, upvote, or export them anytime.
             </p>
           </div>
 
