@@ -1,6 +1,7 @@
 export type GameScreen =
   | 'TITLE_MENU'
   | 'WORLD_MAP'
+  | 'OPEN_WORLD_3D'
   | 'PLAYING'
   | 'PAUSED'
   | 'STORY_CUTSCENE'
@@ -10,7 +11,10 @@ export type GameScreen =
   | 'CODEX'
   | 'SPEED_RACE'
   | 'SOCIAL_PARTY'
+  | 'OWNER_CONSOLE'
   | 'HELP_FEEDBACK';
+
+export type AccountRole = 'owner' | 'player';
 
 export type WorldId = 1 | 2 | 3 | 4 | 5;
 
@@ -249,6 +253,7 @@ export interface PlayerSave {
   prologueSeen: boolean;
   unlockedCutscenes: string[];
   lastSavedAt?: string;
+  integrityHash?: string;
   ghosts: Record<string, GhostRecord>;
   settings: GameSettings;
 }
@@ -282,6 +287,7 @@ export interface PublicRunner {
   uid: string;
   displayName: string;
   friendCode: string;
+  role?: AccountRole;
   selectedOutfit: string;
   level: number;
   restoredWorldsCount: number;
@@ -325,6 +331,7 @@ export interface PartyMemberTelemetry {
   ready: boolean;
   x: number;
   y: number;
+  z?: number;
   facing: 1 | -1;
   dashing: boolean;
   surgeActive: boolean;
@@ -358,3 +365,43 @@ export interface PartyInviteRecord {
   status: 'pending' | 'accepted' | 'declined';
 }
 
+export type AntiCheatCategory =
+  | 'speed_anomaly'
+  | 'teleport_anomaly'
+  | 'air_time_anomaly'
+  | 'save_tamper'
+  | 'clock_tamper'
+  | 'stat_overflow';
+
+export type AntiCheatSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export interface AntiCheatIncident {
+  id: string;
+  uid: string;
+  displayName: string;
+  category: AntiCheatCategory;
+  severity: AntiCheatSeverity;
+  detail: string;
+  stageOrZone: string;
+  actionTaken: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  createdAtMs: number;
+}
+
+export interface AccountFlagRecord {
+  uid: string;
+  flagged: boolean;
+  reason: string;
+  updatedByUid: string;
+  updatedAtMs: number;
+}
+
+export interface AccountScanSummary {
+  role: AccountRole;
+  verifiedEmail: boolean;
+  adminDocVerified: boolean;
+  saveIntegrityValid: boolean;
+  flagged: boolean;
+  flagReason: string;
+  scannedAtIso: string;
+}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Lock, Play, Check, Trophy } from 'lucide-react';
+import { Box, Check, Compass, Lock, Play, Trophy } from 'lucide-react';
 import { MISSIONS } from '../game/progression';
 import { PlayerSave, RenderMode, StageDef, WorldId } from '../game/types';
 import { getWorldStages, WORLD_THEMES } from '../game/worldData';
@@ -7,6 +7,7 @@ import { getWorldStages, WORLD_THEMES } from '../game/worldData';
 interface WorldMapViewProps {
   save: PlayerSave;
   onStartStage: (stage: StageDef, speedRace?: boolean) => void;
+  onOpenWorld3D: () => void;
   onClaimMission: (missionId: string) => void;
   onChangeRenderMode: (mode: RenderMode) => void;
 }
@@ -16,6 +17,7 @@ const WORLD_IDS: WorldId[] = [1, 2, 3, 4, 5];
 export const WorldMapView: React.FC<WorldMapViewProps> = ({
   save,
   onStartStage,
+  onOpenWorld3D,
   onClaimMission,
   onChangeRenderMode,
 }) => {
@@ -35,12 +37,12 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const worldRestored = save.restoredWorlds.includes(selectedWorld);
 
   const isStageUnlocked = (stage: StageDef): boolean => {
-    if (!isWorldUnlocked(stage.worldId)) return false;
-    if (stage.type === 'MAIN') return true;
     if (stage.type === 'SECRET') {
       const req = stage.unlockKeysRequired || 1;
       return save.collectedKeys.length >= req;
     }
+    if (!isWorldUnlocked(stage.worldId)) return false;
+    if (stage.type === 'MAIN') return true;
     if (stage.type === 'BOSS') {
       return Boolean(save.completedStages[`w${stage.worldId}_main`]);
     }
@@ -57,16 +59,34 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     <div className="max-w-[1200px] mx-auto px-6 py-8 space-y-8">
       {/* World Selector Tabs */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800 pb-6">
-        <div>
-          <p className="text-xs font-medium text-slate-400 mb-1">Campaign Atlas</p>
-          <h1 className="text-3xl font-display font-bold text-white tracking-tight">
-            Five Worlds of Aetheria
-          </h1>
+        <div className="flex flex-wrap items-end justify-between gap-4 w-full md:w-auto">
+          <div>
+            <p className="text-xs font-medium text-slate-400 mb-1">
+              Campaign Atlas · Keys Collected:{' '}
+              <span className="font-mono text-amber-300 font-semibold">
+                {save.collectedKeys.length}
+              </span>
+            </p>
+            <h1 className="text-3xl font-display font-bold text-white tracking-tight">
+              Five Worlds of Aetheria
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenWorld3D}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <Compass className="w-4 h-4" />
+            Explore 3D Open World
+          </button>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
           {WORLD_IDS.map((id) => {
             const wTheme = WORLD_THEMES[id];
             const unlocked = isWorldUnlocked(id);
+            const hasKeyVaultUnlocked = getWorldStages(id).some(
+              (s) => s.type === 'SECRET' && save.collectedKeys.length >= (s.unlockKeysRequired || 1)
+            );
             const restored = save.restoredWorlds.includes(id);
             const active = selectedWorld === id;
             return (
@@ -77,7 +97,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                   active
                     ? 'bg-amber-500 text-slate-950 font-semibold'
-                    : unlocked
+                    : unlocked || hasKeyVaultUnlocked
                       ? 'text-slate-300 hover:text-white hover:bg-slate-800'
                       : 'text-slate-500 hover:text-slate-400'
                 }`}
@@ -86,7 +106,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                   {id}. {wTheme.name}
                 </span>
                 {restored && <Check className="w-3.5 h-3.5" />}
-                {!unlocked && <Lock className="w-3 h-3" />}
+                {!unlocked && !hasKeyVaultUnlocked && <Lock className="w-3 h-3" />}
               </button>
             );
           })}
@@ -111,7 +131,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               <div className="flex flex-wrap items-center gap-3">
                 {!isWorldUnlocked(selectedWorld) && (
                   <span className="text-xs text-amber-400 font-medium">
-                    Defeat World {selectedWorld - 1} Boss to unlock
+                    Defeat World {selectedWorld - 1} Boss for Main Path (Keys still unlock Vaults)
                   </span>
                 )}
                 <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
@@ -154,7 +174,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                 stage.type === 'MAIN'
                   ? 'Main Stage'
                   : stage.type === 'SECRET'
-                    ? 'Secret Vault'
+                    ? 'Secret Vault (Key Unlock)'
                     : 'World Boss';
 
               return (
@@ -192,16 +212,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                         className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
                       >
                         <Play className="w-4 h-4 fill-current" />
-                        {record ? 'Replay' : 'Play Stage'}
+                        {record ? 'Replay' : stage.type === 'SECRET' ? 'Play Vault' : 'Play Stage'}
                       </button>
                     ) : (
                       <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 text-slate-400 text-xs font-medium whitespace-nowrap shrink-0">
                         <Lock className="w-3.5 h-3.5" />
                         {stage.type === 'SECRET'
-                          ? `Requires ${stage.unlockKeysRequired} Keys (${save.collectedKeys.length}/${stage.unlockKeysRequired})`
+                          ? `Needs ${stage.unlockKeysRequired} Keys (${save.collectedKeys.length}/${stage.unlockKeysRequired})`
                           : stage.type === 'BOSS'
                             ? 'Clear Main Stage First'
-                            : 'Locked'}
+                            : `Beat World ${stage.worldId - 1} Boss`}
                       </div>
                     )}
                   </div>

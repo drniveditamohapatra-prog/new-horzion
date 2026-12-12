@@ -2,10 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Camera, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { AntiCheatMonitor } from '../game/antiCheat';
 import { PARTY_QUICK_EMOTES, getMutatorDef } from '../game/partyData';
 import { OUTFITS } from '../game/progression';
 import { sound } from '../game/sound';
 import {
+  AntiCheatCategory,
+  AntiCheatSeverity,
   GhostFrame,
   GhostRecord,
   PartyMemberTelemetry,
@@ -42,6 +45,13 @@ interface Game3DCanvasProps {
   onSwitchTo2D: () => void;
   onStageClear: (summary: StageRunSummary, recordedGhost: GhostRecord) => void;
   onGameOver: () => void;
+  onAntiCheatIncident?: (incident: {
+    category: AntiCheatCategory;
+    severity: AntiCheatSeverity;
+    detail: string;
+    stageOrZone: string;
+    actionTaken: string;
+  }) => void;
 }
 
 interface RuntimePlatform {
@@ -176,6 +186,7 @@ export const Game3DCanvas: React.FC<Game3DCanvasProps> = ({
   onSwitchTo2D,
   onStageClear,
   onGameOver,
+  onAntiCheatIncident,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const pausedRef = useRef(paused);
@@ -184,6 +195,8 @@ export const Game3DCanvas: React.FC<Game3DCanvasProps> = ({
   partyMembersRef.current = partyMembers || [];
   const onPublishPartyStateRef = useRef(onPublishPartyState);
   onPublishPartyStateRef.current = onPublishPartyState;
+  const onAntiCheatRef = useRef(onAntiCheatIncident);
+  onAntiCheatRef.current = onAntiCheatIncident;
 
   const [cameraPreset, setCameraPreset] = useState<'angled' | 'chase'>('angled');
   const cameraPresetRef = useRef(cameraPreset);
@@ -1090,6 +1103,17 @@ export const Game3DCanvas: React.FC<Game3DCanvasProps> = ({
       respawnY: stage.spawn.y,
     };
 
+    const antiCheat = new AntiCheatMonitor((trigger) => {
+      onAntiCheatRef.current?.({
+        category: trigger.category,
+        severity: trigger.severity,
+        detail: trigger.detail,
+        stageOrZone: `${stage.name} (3D)`,
+        actionTaken: trigger.actionTaken,
+      });
+    });
+    antiCheat.grantGraceWindow(1000, player.x, player.y, 0);
+
     const particles: Particle[] = [];
     const projectiles: Projectile[] = [];
     const ghostFrames: GhostFrame[] = [];
@@ -1343,73 +1367,88 @@ export const Game3DCanvas: React.FC<Game3DCanvasProps> = ({
         player.vy = Math.min(player.vy, 780);
       }
 
-      player.x += player.vx * dt;
-      if (player.x < 0) {
-        player.x = 0;
-        player.vx = 0;
-      }
-      if (player.x + player.w > stage.width) {
-        player.x = stage.width - player.w;
-        player.vx = 0;
-      }
+      const maxDisp = Math.max(Math.abs(player.vx * dt), Math.abs(player.vy * dt));
+      const subSteps = Math.max(1, Math.min(8, Math.ceil(maxDisp / 8)));
+      const subDt = dt / subSteps;
+      let landedAnyStep = false;
+      let carriedThisFrame = false;
 
-      for (const p of platforms) {
-        if (p.broken || p.kind === 'oneway' || p.kind === 'updraft' || p.kind === 'lowgrav') continue;
-        if (rectsOverlap(player.x, player.y, player.w, player.h, p.x, p.y, p.w, p.h)) {
-          if (p.kind === 'barrier' && (player.dashTimer > 0 || player.spinTimer > 0 || player.surgeTimer > 0)) {
-            p.broken = true;
-            sound.hitEnemy();
-            triggerShake(0.25, 0.15);
-            spawnParticles(p.x + p.w / 2, p.y + p.h / 2, 16, '#fbbf24', 240, 0.55);
+      for (let step = 0; step < subSteps; step++) {
+        player.x += player.vx * subDt;
+        if (player.x < 0) {
+          player.x = 0;
+          player.vx = 0;
+        }
+        if (player.x + player.w > stage.width) {
+          player.x = stage.width - player.w;
+          player.vx = 0;
+        }
+
+        for (const p of platforms) {
+          if (p.broken || p.kind === 'oneway' || p.kind === 'updraft' || p.kind === 'lowgrav') continue;
+          if (rectsOverlap(player.x, player.y, player.w, player.h, p.x, p.y, p.w, p.h)) {
+            if (p.kind === 'barrier' && (player.dashTimer > 0 || player.spinTimer > 0 || player.surgeTimer > 0)) {
+              p.broken = true;
+              sound.hitEnemy();
+              triggerShake(0.25, 0.15);
+              spawnParticles(p.x + p.w / 2, p.y + p.h / 2, 16, '#fbbf24', 240, 0.55);
+              continue;
+            }
+            if (player.vx > 0) {
+              player.x = p.x - player.w;
+              player.vx = 0;
+            } else if (player.vx < 0) {
+              player.x = p.x + p.w;
+              player.vx = 0;
+            }
+          }
+        }
+
+        const prevBottom = player.y + player.h;
+        player.y += player.vy * subDt;
+
+        for (const p of platforms) {
+          if (p.broken || p.kind === 'updraft' || p.kind === 'lowgrav') continue;
+          if (!rectsOverlap(player.x, player.y, player.w, player.h, p.x, p.y, p.w, p.h)) continue;
+
+          if (p.kind === 'oneway') {
+            if (player.vy >= 0 && prevBottom <= p.y + 12) {
+              player.y = p.y - player.h;
+              player.vy = 0;
+              landedAnyStep = true;
+              if (!carriedThisFrame) {
+                player.x += p.x - p.prevX;
+                carriedThisFrame = true;
+              }
+            }
             continue;
           }
-          if (player.vx > 0) {
-            player.x = p.x - player.w;
-            player.vx = 0;
-          } else if (player.vx < 0) {
-            player.x = p.x + p.w;
-            player.vx = 0;
-          }
-        }
-      }
 
-      const prevBottom = player.y + player.h;
-      player.y += player.vy * dt;
-      player.grounded = false;
-
-      for (const p of platforms) {
-        if (p.broken || p.kind === 'updraft' || p.kind === 'lowgrav') continue;
-        if (!rectsOverlap(player.x, player.y, player.w, player.h, p.x, p.y, p.w, p.h)) continue;
-
-        if (p.kind === 'oneway') {
-          if (player.vy >= 0 && prevBottom <= p.y + 12) {
+          if (player.vy >= 0) {
             player.y = p.y - player.h;
+            if (p.kind === 'bounce') {
+              player.vy = -740;
+              landedAnyStep = false;
+              player.doubleJumpAvailable = true;
+              sound.bounce();
+              spawnParticles(player.x + player.w / 2, p.y, 10, '#34d399', 180, 0.38);
+            } else {
+              player.vy = 0;
+              landedAnyStep = true;
+              if (!carriedThisFrame) {
+                player.x += p.x - p.prevX;
+                carriedThisFrame = true;
+              }
+              if (p.kind === 'boost') player.vx = Math.max(player.vx, 580);
+              if (p.kind === 'crumble' && p.crumbleTimer === 0) p.crumbleTimer = 0.58;
+            }
+          } else if (player.vy < 0) {
+            player.y = p.y + p.h;
             player.vy = 0;
-            player.grounded = true;
-            player.x += p.x - p.prevX;
           }
-          continue;
-        }
-
-        if (player.vy >= 0) {
-          player.y = p.y - player.h;
-          if (p.kind === 'bounce') {
-            player.vy = -740;
-            player.doubleJumpAvailable = true;
-            sound.bounce();
-            spawnParticles(player.x + player.w / 2, p.y, 10, '#34d399', 180, 0.38);
-          } else {
-            player.vy = 0;
-            player.grounded = true;
-            player.x += p.x - p.prevX;
-            if (p.kind === 'boost') player.vx = Math.max(player.vx, 580);
-            if (p.kind === 'crumble' && p.crumbleTimer === 0) p.crumbleTimer = 0.58;
-          }
-        } else if (player.vy < 0) {
-          player.y = p.y + p.h;
-          player.vy = 0;
         }
       }
+      player.grounded = landedAnyStep;
 
       if (player.y > stage.height + 60) {
         hurtPlayer(-player.facing);
@@ -1418,6 +1457,7 @@ export const Game3DCanvas: React.FC<Game3DCanvasProps> = ({
           player.y = player.respawnY;
           player.vx = 0;
           player.vy = 0;
+          antiCheat.grantGraceWindow(750, player.x, player.y, 0);
         }
       }
 
@@ -1432,8 +1472,26 @@ export const Game3DCanvas: React.FC<Game3DCanvasProps> = ({
             player.y = player.respawnY;
             player.vx = 0;
             player.vy = 0;
+            antiCheat.grantGraceWindow(750, player.x, player.y, 0);
           }
         }
+      }
+
+      const acRes = antiCheat.sampleMovement({
+        x: player.x,
+        y: player.y,
+        z: 0,
+        dt,
+        grounded: player.grounded,
+        maxHorizontalSpeed: Math.max(780, runSpeed * 1.45),
+        inUpdraftOrLowGrav: inUpdraft || inLowGrav || partyMutator === 'low_gravity_dash',
+        allowVerticalBurst: player.dashTimer > 0 || player.surgeTimer > 0,
+      });
+      if (acRes.clampedPosition) {
+        player.x = acRes.clampedPosition.x;
+        player.y = acRes.clampedPosition.y;
+        player.vx = 0;
+        player.vy = 0;
       }
 
       for (let i = 0; i < checkpoints.length; i++) {

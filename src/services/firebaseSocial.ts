@@ -15,8 +15,20 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  inspectSaveIntegrity,
+  isVerifiedOwnerEmail,
+  resolveAccountRole,
+  signSaveWithIntegrity,
+} from '../game/antiCheat';
 import { normalizeSave } from '../game/progression';
 import {
+  AccountFlagRecord,
+  AccountRole,
+  AccountScanSummary,
+  AntiCheatCategory,
+  AntiCheatIncident,
+  AntiCheatSeverity,
   FeedbackEntry,
   FriendRequestRecord,
   PartyInviteRecord,
@@ -35,7 +47,98 @@ export interface EnsuredAccount {
   email: string;
   photoURL: string;
   friendCode: string;
+  role: AccountRole;
+  scanSummary: AccountScanSummary;
   save: PlayerSave;
+}
+
+export interface SavedRunnerProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  friendCode: string;
+  role: AccountRole;
+  provider: 'google' | 'password';
+  lastUsedAt: string;
+}
+
+const SAVED_RUNNERS_STORAGE_KEY = 'pnh_saved_runners_v1';
+let pendingRegistrationCallsign: string | null = null;
+
+export function setPendingRegistrationCallsign(name: string | null): void {
+  pendingRegistrationCallsign = name ? sanitizeDisplayName(name, '') || null : null;
+}
+
+export function consumePendingRegistrationCallsign(): string | null {
+  const value = pendingRegistrationCallsign;
+  pendingRegistrationCallsign = null;
+  return value;
+}
+
+export function detectAuthProvider(user: User): 'google' | 'password' {
+  const isGoogle = user.providerData?.some((p) => p?.providerId === 'google.com');
+  return isGoogle ? 'google' : 'password';
+}
+
+export function loadSavedRunnerProfiles(): SavedRunnerProfile[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SAVED_RUNNERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedRunnerProfile =>
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof (item as SavedRunnerProfile).uid === 'string' &&
+              typeof (item as SavedRunnerProfile).email === 'string' &&
+              typeof (item as SavedRunnerProfile).displayName === 'string'
+          )
+      )
+      .slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+export function upsertSavedRunnerProfile(
+  ensured: EnsuredAccount,
+  provider: 'google' | 'password'
+): SavedRunnerProfile[] {
+  if (typeof window === 'undefined') return [];
+  const nextEntry: SavedRunnerProfile = {
+    uid: ensured.uid,
+    displayName: ensured.displayName,
+    email: ensured.email,
+    friendCode: ensured.friendCode,
+    role: ensured.role,
+    provider,
+    lastUsedAt: new Date().toISOString(),
+  };
+  const existing = loadSavedRunnerProfiles().filter(
+    (p) => p.uid !== ensured.uid && p.email.toLowerCase() !== ensured.email.toLowerCase()
+  );
+  const updated = [nextEntry, ...existing].slice(0, 5);
+  try {
+    window.localStorage.setItem(SAVED_RUNNERS_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage quota issues cleanly
+  }
+  return updated;
+}
+
+export function removeSavedRunnerProfile(uid: string): SavedRunnerProfile[] {
+  if (typeof window === 'undefined') return [];
+  const updated = loadSavedRunnerProfiles().filter((p) => p.uid !== uid);
+  try {
+    window.localStorage.setItem(SAVED_RUNNERS_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage issues
+  }
+  return updated;
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -114,16 +217,40 @@ export async function ensureUserAccount(
   const uid = user.uid;
   const userPath = `users/${uid}`;
   const runnerPath = `runners/${uid}`;
+  const pendingName = consumePendingRegistrationCallsign();
 
   try {
     const userRef = doc(db, 'users', uid);
     const snap = await getDoc(userRef);
 
     const fallbackName = sanitizeDisplayName(
-      user.displayName || (user.email ? user.email.split('@')[0] : 'Aetheria Runner')
+      user.displayName || pendingName || (user.email ? user.email.split('@')[0] : 'Aetheria Runner')
     );
     const email = (user.email || `${uid}@aetheria.app`).slice(0, 120);
     const photoURL = (user.photoURL || '').slice(0, 500);
+
+    // 1. Account Security & Ownership Scan
+    let adminDocVerified = false;
+    if (isVerifiedOwnerEmail(user.email, user.emailVerified)) {
+      await setDoc(doc(db, 'admins', uid), {
+        uid,
+        email,
+        role: 'owner',
+        verifiedAt: serverTimestamp(),
+      }).catch(() => undefined);
+      adminDocVerified = true;
+    } else {
+      const adminSnap = await getDoc(doc(db, 'admins', uid)).catch(() => null);
+      adminDocVerified = Boolean(adminSnap?.exists());
+    }
+
+    const role: AccountRole = resolveAccountRole(user.email, user.emailVerified, adminDocVerified);
+
+    // Check any Owner moderation flags on this account
+    const flagSnap = await getDoc(doc(db, 'accountFlags', uid)).catch(() => null);
+    const flagData = flagSnap?.exists() ? (flagSnap.data() as Record<string, unknown>) : null;
+    const isFlagged = Boolean(flagData?.flagged);
+    const flagReason = String(flagData?.reason || '');
 
     if (snap.exists()) {
       const data = snap.data() as Record<string, unknown>;
@@ -132,7 +259,27 @@ export async function ensureUserAccount(
           ? data.friendCode
           : generateDeterministicFriendCode(uid);
       const displayName = sanitizeDisplayName(String(data.displayName || fallbackName), fallbackName);
-      const cloudSave = normalizeSave((data.save as Partial<PlayerSave>) || localSave);
+      const normalized = normalizeSave((data.save as Partial<PlayerSave>) || localSave);
+      const integrity = inspectSaveIntegrity(normalized, false);
+      const cloudSave = integrity.sanitized;
+
+      if (!integrity.valid && integrity.reason) {
+        void createAntiCheatLog(uid, displayName, {
+          category: 'save_tamper',
+          severity: 'high',
+          detail: integrity.reason,
+          stageOrZone: 'Account Scan',
+          actionTaken: 'Sanitized and re-signed cloud save bounds',
+        });
+      }
+
+      if (data.role !== role) {
+        await updateDoc(userRef, {
+          role,
+          save: sanitizeSaveForCloud(cloudSave),
+          updatedAt: serverTimestamp(),
+        }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, userPath));
+      }
 
       // Ensure friendCode index & public runner card stay fresh
       await setDoc(
@@ -155,11 +302,12 @@ export async function ensureUserAccount(
         uid,
         displayName,
         friendCode,
+        role,
         selectedOutfit: cloudSave.selectedOutfit.slice(0, 40),
-        level: Math.max(1, Math.min(999, Math.round(cloudSave.level))),
+        level: Math.max(1, Math.min(200, Math.round(cloudSave.level))),
         restoredWorldsCount: Math.max(0, Math.min(5, cloudSave.restoredWorlds.length)),
-        achievementPoints: Math.max(0, Math.min(100000, Math.round(cloudSave.achievementPoints))),
-        aetherShards: Math.max(0, Math.min(10000000, Math.round(cloudSave.aetherShards))),
+        achievementPoints: Math.max(0, Math.min(5000, Math.round(cloudSave.achievementPoints))),
+        aetherShards: Math.max(0, Math.min(500000, Math.round(cloudSave.aetherShards))),
         activePartyId: existingPartyId.slice(0, 24),
         statusText: existingPartyId ? `In Party ${existingPartyId}` : 'Online in Aetheria',
         updatedAt: serverTimestamp(),
@@ -171,13 +319,24 @@ export async function ensureUserAccount(
         email,
         photoURL: typeof data.photoURL === 'string' ? data.photoURL : photoURL,
         friendCode,
+        role,
+        scanSummary: {
+          role,
+          verifiedEmail: Boolean(user.emailVerified),
+          adminDocVerified,
+          saveIntegrityValid: integrity.valid,
+          flagged: isFlagged,
+          flagReason,
+          scannedAtIso: new Date().toISOString(),
+        },
         save: cloudSave,
       };
     }
 
-    // First sign-in: bootstrap new account from any existing local save
+    // First sign-in: bootstrap new account from any existing local save (integrity-checked)
     const friendCode = generateDeterministicFriendCode(uid);
-    const initialSave = sanitizeSaveForCloud(localSave);
+    const integrity = inspectSaveIntegrity(localSave, false);
+    const initialSave = sanitizeSaveForCloud(signSaveWithIntegrity(integrity.sanitized));
 
     await setDoc(userRef, {
       uid,
@@ -185,6 +344,7 @@ export async function ensureUserAccount(
       email,
       ...(photoURL ? { photoURL } : {}),
       friendCode,
+      role,
       save: initialSave,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -201,11 +361,12 @@ export async function ensureUserAccount(
       uid,
       displayName: fallbackName,
       friendCode,
+      role,
       selectedOutfit: initialSave.selectedOutfit.slice(0, 40),
-      level: Math.max(1, Math.min(999, Math.round(initialSave.level))),
+      level: Math.max(1, Math.min(200, Math.round(initialSave.level))),
       restoredWorldsCount: Math.max(0, Math.min(5, initialSave.restoredWorlds.length)),
-      achievementPoints: Math.max(0, Math.min(100000, Math.round(initialSave.achievementPoints))),
-      aetherShards: Math.max(0, Math.min(10000000, Math.round(initialSave.aetherShards))),
+      achievementPoints: Math.max(0, Math.min(5000, Math.round(initialSave.achievementPoints))),
+      aetherShards: Math.max(0, Math.min(500000, Math.round(initialSave.aetherShards))),
       activePartyId: '',
       statusText: 'Online in Aetheria',
       updatedAt: serverTimestamp(),
@@ -217,6 +378,16 @@ export async function ensureUserAccount(
       email,
       photoURL,
       friendCode,
+      role,
+      scanSummary: {
+        role,
+        verifiedEmail: Boolean(user.emailVerified),
+        adminDocVerified,
+        saveIntegrityValid: integrity.valid,
+        flagged: isFlagged,
+        flagReason,
+        scannedAtIso: new Date().toISOString(),
+      },
       save: initialSave,
     };
   } catch (error) {
@@ -228,11 +399,13 @@ export async function syncCloudSave(
   uid: string,
   displayName: string,
   friendCode: string,
+  role: AccountRole,
   save: PlayerSave,
   activePartyId = '',
   statusText = 'Online in Aetheria'
 ): Promise<void> {
-  const cleanSave = sanitizeSaveForCloud(save);
+  const integrity = inspectSaveIntegrity(save, false);
+  const cleanSave = sanitizeSaveForCloud(integrity.sanitized);
   const safeName = sanitizeDisplayName(displayName);
   const safeParty = activePartyId.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
   const safeStatus = statusText.trim().slice(0, 80) || 'Online in Aetheria';
@@ -241,6 +414,7 @@ export async function syncCloudSave(
     await updateDoc(doc(db, 'users', uid), {
       displayName: safeName,
       friendCode,
+      role,
       save: cleanSave,
       updatedAt: serverTimestamp(),
     });
@@ -249,11 +423,12 @@ export async function syncCloudSave(
       uid,
       displayName: safeName,
       friendCode,
+      role,
       selectedOutfit: cleanSave.selectedOutfit.slice(0, 40),
-      level: Math.max(1, Math.min(999, Math.round(cleanSave.level))),
+      level: Math.max(1, Math.min(200, Math.round(cleanSave.level))),
       restoredWorldsCount: Math.max(0, Math.min(5, cleanSave.restoredWorlds.length)),
-      achievementPoints: Math.max(0, Math.min(100000, Math.round(cleanSave.achievementPoints))),
-      aetherShards: Math.max(0, Math.min(10000000, Math.round(cleanSave.aetherShards))),
+      achievementPoints: Math.max(0, Math.min(5000, Math.round(cleanSave.achievementPoints))),
+      aetherShards: Math.max(0, Math.min(500000, Math.round(cleanSave.aetherShards))),
       activePartyId: safeParty,
       statusText: safeStatus,
       updatedAt: serverTimestamp(),
@@ -535,10 +710,11 @@ export async function createPartyRoom(
       partyId: partyCode,
       displayName: sanitizeDisplayName(me.displayName),
       outfitId: (me.outfitId || 'emerald_nomad').slice(0, 40),
-      level: Math.max(1, Math.min(999, Math.round(me.level))),
+      level: Math.max(1, Math.min(200, Math.round(me.level))),
       ready: true,
       x: 0,
       y: 0,
+      z: 0,
       facing: 1,
       dashing: false,
       surgeActive: false,
@@ -591,10 +767,11 @@ export async function joinPartyByCode(
       partyId: partyCode,
       displayName: sanitizeDisplayName(me.displayName),
       outfitId: (me.outfitId || 'emerald_nomad').slice(0, 40),
-      level: Math.max(1, Math.min(999, Math.round(me.level))),
+      level: Math.max(1, Math.min(200, Math.round(me.level))),
       ready: false,
       x: 0,
       y: 0,
+      z: 0,
       facing: 1,
       dashing: false,
       surgeActive: false,
@@ -685,6 +862,7 @@ export async function updateMyPartyMemberState(
       | 'ready'
       | 'x'
       | 'y'
+      | 'z'
       | 'facing'
       | 'dashing'
       | 'surgeActive'
@@ -700,6 +878,9 @@ export async function updateMyPartyMemberState(
   const safePatch: Record<string, unknown> = { ...patch, updatedAt: serverTimestamp() };
   if (typeof patch.displayName === 'string') {
     safePatch.displayName = sanitizeDisplayName(patch.displayName);
+  }
+  if (typeof patch.z === 'number') {
+    safePatch.z = Math.max(-5000, Math.min(5000, Number(patch.z.toFixed(2))));
   }
   if (typeof patch.hp === 'number') {
     safePatch.hp = Math.max(0, Math.min(20, Math.round(patch.hp)));
@@ -959,3 +1140,193 @@ export async function deleteCloudFeedback(id: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, `feedback/${id}`);
   }
 }
+
+// Anti-Cheat Telemetry & Owner Security Scanner Services
+export async function createAntiCheatLog(
+  uid: string,
+  displayName: string,
+  payload: {
+    category: AntiCheatCategory;
+    severity: AntiCheatSeverity;
+    detail: string;
+    stageOrZone: string;
+    actionTaken: string;
+  }
+): Promise<void> {
+  const id = sanitizeIdSegment(`ac_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  try {
+    await setDoc(doc(db, 'anticheatLogs', id), {
+      id,
+      uid,
+      displayName: sanitizeDisplayName(displayName),
+      category: payload.category,
+      severity: payload.severity,
+      detail: payload.detail.trim().slice(0, 300) || 'Security anomaly recorded',
+      stageOrZone: payload.stageOrZone.trim().slice(0, 64) || 'Aetheria',
+      actionTaken: payload.actionTaken.trim().slice(0, 120) || 'Normalized state',
+      status: 'open',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `anticheatLogs/${id}`);
+  }
+}
+
+export function subscribeMyAntiCheatLogs(
+  uid: string,
+  onLogs: (logs: AntiCheatIncident[]) => void
+): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'anticheatLogs'), where('uid', '==', uid), limit(30)),
+    (snap) => {
+      const list: AntiCheatIncident[] = snap.docs.map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          id: String(raw.id || d.id),
+          uid: String(raw.uid || ''),
+          displayName: String(raw.displayName || 'Runner'),
+          category: (raw.category as AntiCheatCategory) || 'speed_anomaly',
+          severity: (raw.severity as AntiCheatSeverity) || 'medium',
+          detail: String(raw.detail || ''),
+          stageOrZone: String(raw.stageOrZone || ''),
+          actionTaken: String(raw.actionTaken || ''),
+          status: (raw.status as AntiCheatIncident['status']) || 'open',
+          createdAtMs: timestampToMs(raw.createdAt),
+        };
+      });
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onLogs(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'anticheatLogs')
+  );
+}
+
+export function subscribeOwnerSecurityDashboard(onData: {
+  onRunners: (runners: PublicRunner[]) => void;
+  onLogs: (logs: AntiCheatIncident[]) => void;
+  onFlags: (flags: Record<string, AccountFlagRecord>) => void;
+  onAllFeedback: (entries: FeedbackEntry[]) => void;
+}): Unsubscribe {
+  const unsubRunners = onSnapshot(
+    query(collection(db, 'runners'), limit(60)),
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as PublicRunner);
+      list.sort((a, b) => (b.role === 'owner' ? 1 : 0) - (a.role === 'owner' ? 1 : 0) || b.level - a.level);
+      onData.onRunners(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'runners')
+  );
+
+  const unsubLogs = onSnapshot(
+    query(collection(db, 'anticheatLogs'), limit(80)),
+    (snap) => {
+      const list: AntiCheatIncident[] = snap.docs.map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        return {
+          id: String(raw.id || d.id),
+          uid: String(raw.uid || ''),
+          displayName: String(raw.displayName || 'Runner'),
+          category: (raw.category as AntiCheatCategory) || 'speed_anomaly',
+          severity: (raw.severity as AntiCheatSeverity) || 'medium',
+          detail: String(raw.detail || ''),
+          stageOrZone: String(raw.stageOrZone || ''),
+          actionTaken: String(raw.actionTaken || ''),
+          status: (raw.status as AntiCheatIncident['status']) || 'open',
+          createdAtMs: timestampToMs(raw.createdAt),
+        };
+      });
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData.onLogs(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'anticheatLogs')
+  );
+
+  const unsubFlags = onSnapshot(
+    query(collection(db, 'accountFlags'), limit(60)),
+    (snap) => {
+      const map: Record<string, AccountFlagRecord> = {};
+      for (const d of snap.docs) {
+        const raw = d.data() as Record<string, unknown>;
+        const targetUid = String(raw.uid || d.id);
+        map[targetUid] = {
+          uid: targetUid,
+          flagged: Boolean(raw.flagged),
+          reason: String(raw.reason || ''),
+          updatedByUid: String(raw.updatedByUid || ''),
+          updatedAtMs: timestampToMs(raw.updatedAt),
+        };
+      }
+      onData.onFlags(map);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'accountFlags')
+  );
+
+  const unsubFeedback = onSnapshot(
+    query(collection(db, 'feedback'), limit(60)),
+    (snap) => {
+      const list: FeedbackEntry[] = snap.docs.map((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        const ms = timestampToMs(raw.createdAt);
+        return {
+          id: String(raw.id || d.id),
+          kind: (raw.kind as 'bug' | 'idea') || 'bug',
+          title: String(raw.title || ''),
+          area: String(raw.area || ''),
+          tag: String(raw.tag || ''),
+          description: String(raw.description || ''),
+          author: String(raw.author || 'Aetheria Runner'),
+          createdAt: new Date(ms).toISOString(),
+          votes: Number(raw.votes || 1),
+          status: (raw.status as FeedbackEntry['status']) || 'Open',
+        };
+      });
+      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      onData.onAllFeedback(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'feedback')
+  );
+
+  return () => {
+    unsubRunners();
+    unsubLogs();
+    unsubFlags();
+    unsubFeedback();
+  };
+}
+
+export async function updateAntiCheatLogStatus(
+  logId: string,
+  status: AntiCheatIncident['status'],
+  actionTaken: string
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'anticheatLogs', logId), {
+      status,
+      actionTaken: actionTaken.trim().slice(0, 120) || 'Reviewed by Owner',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `anticheatLogs/${logId}`);
+  }
+}
+
+export async function setAccountFlag(
+  targetUid: string,
+  ownerUid: string,
+  flagged: boolean,
+  reason: string
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'accountFlags', targetUid), {
+      uid: targetUid,
+      flagged,
+      reason: reason.trim().slice(0, 200),
+      updatedByUid: ownerUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `accountFlags/${targetUid}`);
+  }
+}
+

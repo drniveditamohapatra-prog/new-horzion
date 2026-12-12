@@ -1,3 +1,4 @@
+import { inspectSaveIntegrity, signSaveWithIntegrity } from './antiCheat';
 import {
   AchievementDef,
   MemoryFragmentDef,
@@ -375,17 +376,24 @@ export function normalizeSave(parsed: Partial<PlayerSave>): PlayerSave {
 export function loadSave(): PlayerSave {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return createDefaultSave();
+    if (!raw) return signSaveWithIntegrity(createDefaultSave());
     const parsed = JSON.parse(raw) as Partial<PlayerSave>;
-    return normalizeSave(parsed);
+    const normalized = normalizeSave(parsed);
+    const check = inspectSaveIntegrity(normalized, false);
+    if (!check.valid) {
+      // Tampered local storage save falls back safely to defaults until cloud save restores
+      return signSaveWithIntegrity(createDefaultSave());
+    }
+    return check.sanitized;
   } catch {
-    return createDefaultSave();
+    return signSaveWithIntegrity(createDefaultSave());
   }
 }
 
 export function persistSave(save: PlayerSave): void {
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+    const signed = signSaveWithIntegrity(save);
+    localStorage.setItem(SAVE_KEY, JSON.stringify(signed));
   } catch {
     // Storage quota full or disabled; ignore gracefully
   }
@@ -398,15 +406,22 @@ export function parseImportedSave(jsonText: string): PlayerSave | null {
       return null;
     }
     const normalized = normalizeSave(parsed);
-    normalized.lastSavedAt = new Date().toISOString();
-    return normalized;
+    const check = inspectSaveIntegrity(normalized, true);
+    if (!check.valid) {
+      return null;
+    }
+    const stamped = signSaveWithIntegrity({
+      ...check.sanitized,
+      lastSavedAt: new Date().toISOString(),
+    });
+    return stamped;
   } catch {
     return null;
   }
 }
 
 export function resetSave(): PlayerSave {
-  const fresh = createDefaultSave();
+  const fresh = signSaveWithIntegrity(createDefaultSave());
   persistSave(fresh);
   return fresh;
 }

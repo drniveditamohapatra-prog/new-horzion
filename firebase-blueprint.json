@@ -2,7 +2,7 @@
   "entities": {
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Private player account containing PII (email) and authoritative cloud-synced PlayerSave progress.",
+      "description": "Private player account containing PII (email), verified role, and cloud-synced PlayerSave progress.",
       "type": "object",
       "properties": {
         "uid": {
@@ -37,9 +37,14 @@
           "pattern": "^[A-Z0-9]+$",
           "description": "Shareable runner friend code."
         },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "player"],
+          "description": "Server-verified account role scanned on login."
+        },
         "save": {
           "type": "object",
-          "description": "Native map holding PlayerSave progression, skills, outfits, completedStages, ghosts, and settings."
+          "description": "Native map holding PlayerSave progression, skills, outfits, completedStages, ghosts, integrityHash, and settings."
         },
         "createdAt": {
           "type": "string",
@@ -52,11 +57,39 @@
           "description": "Server last-updated timestamp."
         }
       },
-      "required": ["uid", "displayName", "email", "friendCode", "save", "createdAt", "updatedAt"]
+      "required": ["uid", "displayName", "email", "friendCode", "role", "save", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted owner role record anchored by verified owner email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "format": "email"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner"]
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "verifiedAt"]
     },
     "PublicRunner": {
       "title": "PublicRunner",
-      "description": "Non-PII public runner card displayed to friends and party teammates.",
+      "description": "Non-PII public runner card displayed to friends, party teammates, and the owner account scanner.",
       "type": "object",
       "properties": {
         "uid": {
@@ -75,6 +108,10 @@
           "minLength": 6,
           "maxLength": 10,
           "pattern": "^[A-Z0-9]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "player"]
         },
         "selectedOutfit": {
           "type": "string",
@@ -110,6 +147,7 @@
         "uid",
         "displayName",
         "friendCode",
+        "role",
         "selectedOutfit",
         "level",
         "restoredWorldsCount",
@@ -119,6 +157,109 @@
         "statusText",
         "updatedAt"
       ]
+    },
+    "AntiCheatLog": {
+      "title": "AntiCheatLog",
+      "description": "Security anomaly or tamper incident recorded by the runtime anti-cheat shield.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "category": {
+          "type": "string",
+          "enum": ["speed_anomaly", "teleport_anomaly", "air_time_anomaly", "save_tamper", "clock_tamper", "stat_overflow"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300
+        },
+        "stageOrZone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "actionTaken": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewed", "dismissed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "displayName",
+        "category",
+        "severity",
+        "detail",
+        "stageOrZone",
+        "actionTaken",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccountFlag": {
+      "title": "AccountFlag",
+      "description": "Owner-managed anti-cheat moderation flag for a specific runner UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "flagged": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "flagged", "reason", "updatedByUid", "updatedAt"]
     },
     "FriendCodeEntry": {
       "title": "FriendCodeEntry",
@@ -218,7 +359,7 @@
     },
     "PartyRoom": {
       "title": "PartyRoom",
-      "description": "Co-op Party room coordinating stage, 2D/3D render mode, mutator, and up to 4 runners.",
+      "description": "Co-op Party room coordinating stage or open world, render mode, mutator, and up to 4 runners.",
       "type": "object",
       "properties": {
         "partyCode": {
@@ -294,7 +435,7 @@
     },
     "PartyMemberState": {
       "title": "PartyMemberState",
-      "description": "Live ready status and synced 2D/3D runner coordinates/emotes inside a party.",
+      "description": "Live ready status and synced 2D/3D/Open-World runner coordinates and emotes inside a party.",
       "type": "object",
       "properties": {
         "uid": {
@@ -329,6 +470,9 @@
           "type": "number"
         },
         "y": {
+          "type": "number"
+        },
+        "z": {
           "type": "number"
         },
         "facing": {
@@ -584,11 +728,23 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Owner-only user account with PII and full cloud-saved PlayerSave."
+      "description": "Owner-only user account with PII, verified role, and bounded cloud-saved PlayerSave."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted owner role verification document."
     },
     "/runners/{runnerId}": {
       "schema": { "$ref": "#/entities/PublicRunner" },
       "description": "Public non-PII runner card keyed by UID."
+    },
+    "/anticheatLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AntiCheatLog" },
+      "description": "Runtime anti-cheat anomaly logs readable by reporter or owner."
+    },
+    "/accountFlags/{targetUid}": {
+      "schema": { "$ref": "#/entities/AccountFlag" },
+      "description": "Owner-controlled account restriction/flag records."
     },
     "/friendCodes/{code}": {
       "schema": { "$ref": "#/entities/FriendCodeEntry" },
@@ -616,7 +772,7 @@
     },
     "/feedback/{entryId}": {
       "schema": { "$ref": "#/entities/FeedbackReport" },
-      "description": "Cloud-saved Bugs and Ideas submissions owned by each player."
+      "description": "Cloud-saved Bugs and Ideas submissions."
     }
   }
 }

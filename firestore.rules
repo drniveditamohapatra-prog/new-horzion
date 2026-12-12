@@ -19,12 +19,28 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
+    function isVerifiedEmail() {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn();
+    }
+
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedEmail() &&
+        request.auth.token.email == 'dr.nivedita.mohapatra@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        isBootstrappedOwner() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
     }
 
     function isValidId(id) {
@@ -47,45 +63,88 @@ service cloud.firestore {
 
     // 3. Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
     function isValidUserAccount(data) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'friendCode', 'save', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'friendCode', 'save', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'friendCode', 'role', 'save', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'friendCode', 'role', 'save', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
         isValidFriendCode(data.friendCode) &&
+        (data.role == 'owner' || data.role == 'player') &&
         data.save is map &&
         data.save.keys().hasAll(['aetherShards', 'starTokens', 'level', 'xp', 'selectedOutfit']) &&
-        data.save.aetherShards is number &&
-        data.save.starTokens is number &&
-        data.save.level is int && data.save.level >= 1 &&
-        data.save.xp is number &&
+        data.save.aetherShards is number && data.save.aetherShards >= 0 && data.save.aetherShards <= 500000 &&
+        data.save.starTokens is number && data.save.starTokens >= 0 && data.save.starTokens <= 500 &&
+        data.save.level is int && data.save.level >= 1 && data.save.level <= 200 &&
+        data.save.xp is number && data.save.xp >= 0 && data.save.xp <= 5000000 &&
         data.save.selectedOutfit is string && data.save.selectedOutfit.size() <= 40 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'verifiedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'verifiedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.role == 'owner' &&
+        data.verifiedAt is timestamp;
+    }
+
     function isValidPublicRunner(data) {
       return data.keys().hasAll([
-          'uid', 'displayName', 'friendCode', 'selectedOutfit', 'level',
+          'uid', 'displayName', 'friendCode', 'role', 'selectedOutfit', 'level',
           'restoredWorldsCount', 'achievementPoints', 'aetherShards',
           'activePartyId', 'statusText', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'displayName', 'friendCode', 'selectedOutfit', 'level',
+          'uid', 'displayName', 'friendCode', 'role', 'selectedOutfit', 'level',
           'restoredWorldsCount', 'achievementPoints', 'aetherShards',
           'activePartyId', 'statusText', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
         isValidFriendCode(data.friendCode) &&
+        (data.role == 'owner' || data.role == 'player') &&
         data.selectedOutfit is string && data.selectedOutfit.size() >= 2 && data.selectedOutfit.size() <= 40 &&
-        data.level is int && data.level >= 1 && data.level <= 999 &&
+        data.level is int && data.level >= 1 && data.level <= 200 &&
         data.restoredWorldsCount is int && data.restoredWorldsCount >= 0 && data.restoredWorldsCount <= 5 &&
-        data.achievementPoints is int && data.achievementPoints >= 0 && data.achievementPoints <= 100000 &&
-        data.aetherShards is int && data.aetherShards >= 0 && data.aetherShards <= 10000000 &&
+        data.achievementPoints is int && data.achievementPoints >= 0 && data.achievementPoints <= 5000 &&
+        data.aetherShards is int && data.aetherShards >= 0 && data.aetherShards <= 500000 &&
         data.activePartyId is string && data.activePartyId.size() <= 24 &&
         data.statusText is string && data.statusText.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAntiCheatLog(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'displayName', 'category', 'severity', 'detail',
+          'stageOrZone', 'actionTaken', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'displayName', 'category', 'severity', 'detail',
+          'stageOrZone', 'actionTaken', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
+        (data.category == 'speed_anomaly' || data.category == 'teleport_anomaly' || data.category == 'air_time_anomaly' || data.category == 'save_tamper' || data.category == 'clock_tamper' || data.category == 'stat_overflow') &&
+        (data.severity == 'low' || data.severity == 'medium' || data.severity == 'high' || data.severity == 'critical') &&
+        data.detail is string && data.detail.size() >= 2 && data.detail.size() <= 300 &&
+        data.stageOrZone is string && data.stageOrZone.size() >= 2 && data.stageOrZone.size() <= 64 &&
+        data.actionTaken is string && data.actionTaken.size() >= 2 && data.actionTaken.size() <= 120 &&
+        (data.status == 'open' || data.status == 'reviewed' || data.status == 'dismissed') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccountFlag(data) {
+      return data.keys().hasAll(['uid', 'flagged', 'reason', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'flagged', 'reason', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.flagged is bool &&
+        data.reason is string && data.reason.size() <= 200 &&
+        isValidId(data.updatedByUid) &&
         data.updatedAt is timestamp;
     }
 
@@ -113,7 +172,7 @@ service cloud.firestore {
         data.fromUid != data.toUid &&
         data.fromName is string && data.fromName.size() >= 2 && data.fromName.size() <= 32 &&
         data.fromOutfit is string && data.fromOutfit.size() >= 2 && data.fromOutfit.size() <= 40 &&
-        data.fromLevel is int && data.fromLevel >= 1 && data.fromLevel <= 999 &&
+        data.fromLevel is int && data.fromLevel >= 1 && data.fromLevel <= 200 &&
         data.toName is string && data.toName.size() >= 2 && data.toName.size() <= 32 &&
         (data.status == 'pending' || data.status == 'accepted' || data.status == 'declined') &&
         data.createdAt is timestamp &&
@@ -154,17 +213,18 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'partyId', 'displayName', 'outfitId', 'level', 'ready',
-          'x', 'y', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
+          'x', 'y', 'z', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
           'finished', 'finishTimeMs', 'emote', 'emoteAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         isValidPartyCode(data.partyId) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 32 &&
         data.outfitId is string && data.outfitId.size() >= 2 && data.outfitId.size() <= 40 &&
-        data.level is int && data.level >= 1 && data.level <= 999 &&
+        data.level is int && data.level >= 1 && data.level <= 200 &&
         data.ready is bool &&
         data.x is number &&
         data.y is number &&
+        (!('z' in data) || (data.z is number && data.z >= -5000 && data.z <= 5000)) &&
         data.facing is int && (data.facing == 1 || data.facing == -1) &&
         data.dashing is bool &&
         data.surgeActive is bool &&
@@ -247,32 +307,98 @@ service cloud.firestore {
         isValidUserAccount(incoming()) &&
         incoming().uid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().role == 'player' &&
+            incoming().save.aetherShards <= 2000 &&
+            incoming().save.starTokens <= 25 &&
+            incoming().save.level <= 20
+          )
+        );
       allow update: if isValidId(userId) && isOwner(userId) &&
         isValidUserAccount(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'friendCode', 'save', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'friendCode', 'role', 'save', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            ((!('role' in existing()) && incoming().role == 'player') || incoming().role == existing().role) &&
+            incoming().save.aetherShards <= existing().save.aetherShards + 500 &&
+            incoming().save.starTokens <= existing().save.starTokens + 20 &&
+            incoming().save.level <= existing().save.level + 5 &&
+            incoming().save.xp <= existing().save.xp + 3000
+          )
+        );
       allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isValidId(userId) && isBootstrappedOwner() &&
+        userId == request.auth.uid &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().verifiedAt == request.time;
     }
 
     match /runners/{runnerId} {
       allow get: if isVerifiedUser() && isValidId(runnerId);
+      allow list: if isAdmin();
       allow create: if isValidId(runnerId) && isOwner(runnerId) &&
         isValidPublicRunner(incoming()) &&
         incoming().uid == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'player' || isAdmin());
       allow update: if isValidId(runnerId) && isOwner(runnerId) &&
         isValidPublicRunner(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'friendCode', 'selectedOutfit', 'level',
+          'displayName', 'friendCode', 'role', 'selectedOutfit', 'level',
           'restoredWorldsCount', 'achievementPoints', 'aetherShards',
           'activePartyId', 'statusText', 'updatedAt'
-        ]);
+        ]) &&
+        (incoming().role == 'player' || isAdmin());
       allow delete: if isValidId(runnerId) && isOwner(runnerId);
+    }
+
+    match /anticheatLogs/{logId} {
+      allow get: if isVerifiedUser() && isValidId(logId) &&
+        (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(logId) &&
+        isValidAntiCheatLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(logId) &&
+        isValidAntiCheatLog(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actionTaken', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /accountFlags/{targetUid} {
+      allow get: if isVerifiedUser() && isValidId(targetUid) &&
+        (request.auth.uid == targetUid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(targetUid) &&
+        isValidAccountFlag(incoming()) &&
+        incoming().uid == targetUid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(targetUid);
     }
 
     match /friendCodes/{code} {
@@ -383,7 +509,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'outfitId', 'level', 'ready',
-            'x', 'y', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
+            'x', 'y', 'z', 'facing', 'dashing', 'surgeActive', 'hp', 'shards',
             'finished', 'finishTimeMs', 'emote', 'emoteAt', 'updatedAt'
           ]) &&
           isPartyMember(partyId);
@@ -440,8 +566,9 @@ service cloud.firestore {
 
     match /feedback/{entryId} {
       allow get: if isVerifiedUser() && isValidId(entryId) &&
-        existing().authorUid == request.auth.uid;
-      allow list: if isVerifiedUser() && resource.data.authorUid == request.auth.uid;
+        (existing().authorUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (resource.data.authorUid == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(entryId) &&
         isValidFeedback(incoming()) &&
         incoming().id == entryId &&
@@ -450,13 +577,13 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isValidId(entryId) &&
         isValidFeedback(incoming()) &&
-        existing().authorUid == request.auth.uid &&
+        (existing().authorUid == request.auth.uid || isAdmin()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['votes', 'status', 'updatedAt']);
       allow delete: if isVerifiedUser() && isValidId(entryId) &&
-        existing().authorUid == request.auth.uid;
+        (existing().authorUid == request.auth.uid || isAdmin());
     }
   }
 }

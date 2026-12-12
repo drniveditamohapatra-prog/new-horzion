@@ -8,6 +8,7 @@ interface UpgradesViewProps {
   save: PlayerSave;
   displayName?: string;
   accountEmail?: string;
+  accountRole?: 'owner' | 'player';
   friendCode?: string;
   onSignOut?: () => void;
   onUpgradeSkill: (skillId: string) => void;
@@ -22,6 +23,7 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
   save,
   displayName,
   accountEmail,
+  accountRole,
   friendCode,
   onSignOut,
   onUpgradeSkill,
@@ -382,7 +384,7 @@ export const UpgradesView: React.FC<UpgradesViewProps> = ({
           <div className="space-y-1">
             <p className="text-xs text-slate-300">
               {displayName
-                ? `Cloud synced for ${displayName} (${accountEmail || 'Verified Account'}) · Friend Code: ${friendCode || '------'}`
+                ? `Cloud synced for ${displayName} (${accountEmail || 'Verified Account'}) · Role: ${accountRole === 'owner' ? 'Verified Owner' : 'Player'} · Friend Code: ${friendCode || '------'} · Anti-Cheat Active`
                 : 'Campaign progress, unlocked cutscenes, outfits, and ghost records sync to your account.'}
             </p>
             <p className="text-xs text-slate-500">

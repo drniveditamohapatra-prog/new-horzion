@@ -1,18 +1,35 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { ArrowRight, Box, Film, Play, RotateCcw, Users, Volume2, VolumeX } from 'lucide-react';
+import {
+  ArrowRight,
+  Box,
+  Compass,
+  Crown,
+  Film,
+  LogOut,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
 import { CinematicCutscene } from './components/CinematicCutscene';
 import { CodexView } from './components/CodexView';
 import { Game3DCanvas } from './components/Game3DCanvas';
 import { GameCanvas } from './components/GameCanvas';
 import { HelpFeedbackView } from './components/HelpFeedbackView';
+import { OpenWorld3DView } from './components/OpenWorld3DView';
+import { OwnerSecurityView } from './components/OwnerSecurityView';
 import { TITLE_HERO_IMAGE } from './components/Portraits';
 import { SocialPartyView } from './components/SocialPartyView';
 import { SpeedRaceView } from './components/SpeedRaceView';
 import { UpgradesView } from './components/UpgradesView';
 import { WorldMapView } from './components/WorldMapView';
 import { auth } from './firebase';
+import { AntiCheatMonitor } from './game/antiCheat';
 import {
   ACHIEVEMENTS,
   loadSave,
@@ -24,6 +41,8 @@ import {
 } from './game/progression';
 import { MusicTrack, sound } from './game/sound';
 import {
+  AntiCheatCategory,
+  AntiCheatSeverity,
   DialogueLine,
   FriendRequestRecord,
   GameScreen,
@@ -39,6 +58,8 @@ import {
 } from './game/types';
 import { getChampionGhost, PROLOGUE_SCENES, STAGES } from './game/worldData';
 import {
+  createAntiCheatLog,
+  detectAuthProvider,
   EnsuredAccount,
   ensureUserAccount,
   normalizeCodeInput,
@@ -49,6 +70,7 @@ import {
   syncCloudSave,
   updateMyPartyMemberState,
   updatePartyConfig,
+  upsertSavedRunnerProfile,
 } from './services/firebaseSocial';
 
 export default function App() {
@@ -98,6 +120,8 @@ export default function App() {
   const [afterDialogueScreen, setAfterDialogueScreen] = useState<GameScreen>('PLAYING');
   const [lastSummary, setLastSummary] = useState<StageRunSummary | null>(null);
   const [newlyUnlockedAchs, setNewlyUnlockedAchs] = useState<string[]>([]);
+  const [securityNotice, setSecurityNotice] = useState<string | null>(null);
+  const stageClearValidator = useMemo(() => new AntiCheatMonitor(() => undefined), []);
 
   // Firebase Auth listener
   useEffect(() => {
@@ -121,6 +145,7 @@ export default function App() {
         setAccount(ensured);
         setSave(ensured.save);
         persistSave(ensured.save);
+        upsertSavedRunnerProfile(ensured, detectAuthProvider(user));
         setCloudReady(true);
 
         const params = new URLSearchParams(window.location.search);
@@ -181,19 +206,35 @@ export default function App() {
     if (!activeParty || !account) return;
     if (activeParty.status === 'playing' && activeParty.runId > lastLaunchedRunRef.current) {
       lastLaunchedRunRef.current = activeParty.runId;
-      const partyStage = STAGES.find((s) => s.id === activeParty.stageId) || STAGES[0];
       sound.uiClick();
       setActivePartyRunId(activeParty.runId);
-      setActiveStage(partyStage);
       setIsSpeedRace(false);
       setRaceGhost(null);
       setPaused(false);
       setLastSummary(null);
       setNewlyUnlockedAchs([]);
+
+      if (activeParty.stageId === 'open_world') {
+        setScreen('OPEN_WORLD_3D');
+        void updateMyPartyMemberState(activeParty.partyCode, account.uid, {
+          x: 0,
+          y: 1.6,
+          z: 4,
+          hp: 4 + (save.skills.surv_hearts || 0),
+          shards: 0,
+          finished: false,
+          finishTimeMs: 0,
+        });
+        return;
+      }
+
+      const partyStage = STAGES.find((s) => s.id === activeParty.stageId) || STAGES[0];
+      setActiveStage(partyStage);
       setScreen('PLAYING');
       void updateMyPartyMemberState(activeParty.partyCode, account.uid, {
         x: partyStage.spawn.x,
         y: partyStage.spawn.y,
+        z: 0,
         hp: 4 + (save.skills.surv_hearts || 0),
         shards: 0,
         finished: false,
@@ -224,18 +265,23 @@ export default function App() {
     if (!cloudReady || !account) return;
     const partyCode = activeParty?.partyCode || '';
     const statusText = partyCode
-      ? screen === 'PLAYING'
-        ? `Party Run · ${activeStage.name}`
-        : `In Party ${partyCode}`
-      : screen === 'PLAYING'
-        ? `Exploring ${activeStage.name}`
-        : 'Online in Aetheria';
+      ? screen === 'OPEN_WORLD_3D'
+        ? `Party Co-op · 3D Open World`
+        : screen === 'PLAYING'
+          ? `Party Run · ${activeStage.name}`
+          : `In Party ${partyCode}`
+      : screen === 'OPEN_WORLD_3D'
+        ? 'Roam 3D Open World'
+        : screen === 'PLAYING'
+          ? `Exploring ${activeStage.name}`
+          : 'Online in Aetheria';
 
     const timer = window.setTimeout(() => {
       void syncCloudSave(
         account.uid,
         account.displayName,
         account.friendCode,
+        account.role,
         save,
         partyCode,
         statusText
@@ -256,6 +302,8 @@ export default function App() {
     let track: MusicTrack = 'title';
     if (screen === 'STORY_CUTSCENE') {
       track = 'cutscene';
+    } else if (screen === 'OPEN_WORLD_3D') {
+      track = 'world_1';
     } else if (screen === 'PLAYING') {
       if (activeStage.type === 'BOSS') {
         track = 'boss';
@@ -292,18 +340,19 @@ export default function App() {
 
       for (let i = idx + 1; i < STAGES.length; i++) {
         const candidate = STAGES[i];
+        if (candidate.type === 'SECRET') {
+          if (save.collectedKeys.length >= (candidate.unlockKeysRequired || 1)) {
+            return candidate;
+          }
+          continue;
+        }
+
         const worldUnlocked =
           candidate.worldId === 1 ||
           Boolean(save.completedStages[`w${candidate.worldId - 1}_boss`]);
         if (!worldUnlocked) continue;
 
         if (candidate.type === 'MAIN') return candidate;
-        if (
-          candidate.type === 'SECRET' &&
-          save.collectedKeys.length >= (candidate.unlockKeysRequired || 1)
-        ) {
-          return candidate;
-        }
         if (
           candidate.type === 'BOSS' &&
           Boolean(save.completedStages[`w${candidate.worldId}_main`])
@@ -390,8 +439,39 @@ export default function App() {
     []
   );
 
+  const handleAntiCheatIncident = useCallback(
+    (incident: {
+      category: AntiCheatCategory;
+      severity: AntiCheatSeverity;
+      detail: string;
+      stageOrZone: string;
+      actionTaken: string;
+    }) => {
+      setSecurityNotice(`Anti-Cheat Shield: ${incident.actionTaken} (${incident.detail})`);
+      window.setTimeout(() => {
+        setSecurityNotice((cur) => (cur?.includes(incident.detail) ? null : cur));
+      }, 5000);
+      if (account) {
+        void createAntiCheatLog(account.uid, account.displayName, incident);
+      }
+    },
+    [account]
+  );
+
   const handleStageClear = useCallback(
-    (summary: StageRunSummary, recordedGhost: GhostRecord) => {
+    (rawSummary: StageRunSummary, recordedGhost: GhostRecord) => {
+      const checked = stageClearValidator.validateStageSummary(activeStage, rawSummary);
+      const summary = checked.sanitized;
+      if (!checked.valid && checked.reason) {
+        handleAntiCheatIncident({
+          category: 'stat_overflow',
+          severity: 'high',
+          detail: checked.reason,
+          stageOrZone: activeStage.name,
+          actionTaken: 'Clamped stage rewards to verified physical bounds',
+        });
+      }
+
       setLastSummary(summary);
 
       setSave((prev) => {
@@ -501,7 +581,7 @@ export default function App() {
         setScreen('STAGE_CLEAR');
       }
     },
-    [activeStage, isSpeedRace]
+    [activeStage, isSpeedRace, stageClearValidator, handleAntiCheatIncident, activeParty, partyMembers.length, activePartyRunId]
   );
 
   const handleUpgradeSkill = (skillId: string) => {
@@ -565,6 +645,7 @@ export default function App() {
     (telemetry: {
       x: number;
       y: number;
+      z?: number;
       facing: 1 | -1;
       dashing: boolean;
       surgeActive: boolean;
@@ -620,6 +701,7 @@ export default function App() {
   }
 
   const inGameplay =
+    screen === 'OPEN_WORLD_3D' ||
     screen === 'PLAYING' ||
     screen === 'PAUSED' ||
     screen === 'GAME_OVER' ||
@@ -631,7 +713,7 @@ export default function App() {
       {/* Clean 3-Zone Top Bar Contract (shown in menu/hub views) */}
       {!inGameplay && (
         <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800/80">
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 sm:gap-6">
+          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 sm:gap-5">
             <button
               type="button"
               onClick={() => setScreen('TITLE_MENU')}
@@ -640,7 +722,15 @@ export default function App() {
               Project New Horizon
             </button>
 
-            <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-sm font-medium text-slate-300">
+            <nav className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium text-slate-300">
+              <button
+                type="button"
+                onClick={() => setScreen('OPEN_WORLD_3D')}
+                className="inline-flex items-center gap-1.5 text-sky-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                Open World
+              </button>
               <button
                 type="button"
                 onClick={() => setScreen('WORLD_MAP')}
@@ -700,17 +790,49 @@ export default function App() {
               >
                 Help
               </button>
+              {account.role === 'owner' && (
+                <button
+                  type="button"
+                  onClick={() => setScreen('OWNER_CONSOLE')}
+                  className={`inline-flex items-center gap-1.5 hover:text-amber-200 transition-colors whitespace-nowrap shrink-0 ${
+                    screen === 'OWNER_CONSOLE'
+                      ? 'text-amber-400 underline underline-offset-8'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  Owner
+                </button>
+              )}
             </nav>
 
             <div className="flex items-center gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setScreen('SOCIAL_PARTY')}
+                onClick={() =>
+                  setScreen(account.role === 'owner' ? 'OWNER_CONSOLE' : 'UPGRADES')
+                }
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
-                title={`Signed in as ${account.displayName} (${account.friendCode})`}
+                title={`Scanned as ${account.role.toUpperCase()} (${account.displayName} · ${account.friendCode})`}
               >
-                <Users className="w-3.5 h-3.5 text-sky-400" />
-                <span className="max-w-[96px] truncate">{account.displayName}</span>
+                {account.role === 'owner' ? (
+                  <Crown className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                <span className="max-w-[92px] truncate">{account.displayName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.uiClick();
+                  void signOut(auth);
+                }}
+                title="Sign out or switch account"
+                aria-label="Sign out or switch account"
+                className="inline-flex items-center justify-center p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
@@ -724,11 +846,18 @@ export default function App() {
           </div>
 
           {/* Mobile Nav Row (fits cleanly on 320px+ without horizontal swipe) */}
-          <div className="md:hidden grid grid-cols-6 gap-1 px-2.5 pb-2.5 text-center text-[11px] font-medium text-slate-300">
+          <div className="md:hidden flex flex-wrap items-center justify-between gap-1 px-2.5 pb-2.5 text-center text-[11px] font-medium text-slate-300">
+            <button
+              type="button"
+              onClick={() => setScreen('OPEN_WORLD_3D')}
+              className="flex-1 min-w-[54px] py-1.5 rounded-lg text-sky-300 hover:text-white whitespace-nowrap"
+            >
+              3D World
+            </button>
             <button
               type="button"
               onClick={() => setScreen('WORLD_MAP')}
-              className={`py-1.5 rounded-lg whitespace-nowrap ${
+              className={`flex-1 min-w-[46px] py-1.5 rounded-lg whitespace-nowrap ${
                 screen === 'WORLD_MAP' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
               }`}
             >
@@ -737,7 +866,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setScreen('SOCIAL_PARTY')}
-              className={`py-1.5 rounded-lg whitespace-nowrap ${
+              className={`flex-1 min-w-[50px] py-1.5 rounded-lg whitespace-nowrap ${
                 screen === 'SOCIAL_PARTY' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
               }`}
             >
@@ -746,7 +875,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setScreen('UPGRADES')}
-              className={`py-1.5 rounded-lg whitespace-nowrap ${
+              className={`flex-1 min-w-[46px] py-1.5 rounded-lg whitespace-nowrap ${
                 screen === 'UPGRADES' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
               }`}
             >
@@ -754,33 +883,37 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setScreen('SPEED_RACE')}
-              className={`py-1.5 rounded-lg whitespace-nowrap ${
-                screen === 'SPEED_RACE' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
-              }`}
-            >
-              Race
-            </button>
-            <button
-              type="button"
-              onClick={() => setScreen('CODEX')}
-              className={`py-1.5 rounded-lg whitespace-nowrap ${
-                screen === 'CODEX' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
-              }`}
-            >
-              Codex
-            </button>
-            <button
-              type="button"
               onClick={() => setScreen('HELP_FEEDBACK')}
-              className={`py-1.5 rounded-lg whitespace-nowrap ${
+              className={`flex-1 min-w-[42px] py-1.5 rounded-lg whitespace-nowrap ${
                 screen === 'HELP_FEEDBACK' ? 'text-amber-400 bg-slate-900' : 'hover:text-white'
               }`}
             >
               Help
             </button>
+            {account.role === 'owner' && (
+              <button
+                type="button"
+                onClick={() => setScreen('OWNER_CONSOLE')}
+                className={`flex-1 min-w-[50px] py-1.5 rounded-lg whitespace-nowrap ${
+                  screen === 'OWNER_CONSOLE' ? 'text-amber-400 bg-slate-900' : 'text-amber-300'
+                }`}
+              >
+                Owner
+              </button>
+            )}
           </div>
         </header>
+      )}
+
+      {/* Anti-Cheat Shield Alert & Flag Status Strip */}
+      {(securityNotice || account.scanSummary.flagged) && (
+        <div className="bg-amber-950 border-b border-amber-700/70 px-4 py-2 text-xs text-amber-100 flex items-center justify-center gap-2 text-center">
+          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            {securityNotice ||
+              `Account Flagged for Review: ${account.scanSummary.flagReason || 'Contact Owner'}`}
+          </span>
+        </div>
       )}
 
       {/* TITLE MENU */}
@@ -814,6 +947,17 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       sound.uiClick();
+                      setScreen('OPEN_WORLD_3D');
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Compass className="w-4 h-4" />
+                    Enter 3D Open World
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.uiClick();
                       const nextMode = save.settings.renderMode === '3d' ? '2d' : '3d';
                       setSave((prev) => ({
                         ...prev,
@@ -822,12 +966,12 @@ export default function App() {
                     }}
                     className={`inline-flex items-center gap-2 px-4 py-3.5 rounded-xl border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       save.settings.renderMode === '3d'
-                        ? 'bg-sky-500 hover:bg-sky-400 border-sky-400 text-slate-950'
-                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-sky-300'
+                        ? 'bg-slate-800 border-sky-400 text-sky-300'
+                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
                     }`}
                   >
                     <Box className="w-4 h-4" />
-                    {save.settings.renderMode === '3d' ? '3D Mode: On' : 'Switch to 3D'}
+                    {save.settings.renderMode === '3d' ? 'Stages: 3D On' : 'Stages: 3D'}
                   </button>
                   <button
                     type="button"
@@ -835,7 +979,7 @@ export default function App() {
                     className="inline-flex items-center gap-2 px-4 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium text-sm transition-colors whitespace-nowrap shrink-0"
                   >
                     <Film className="w-4 h-4" />
-                    What Happened to Aetheria?
+                    Story Prologue
                   </button>
                   <button
                     type="button"
@@ -847,7 +991,7 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="pt-4 flex flex-wrap items-center gap-4 sm:gap-6 text-xs text-slate-400">
+                <div className="pt-4 flex flex-wrap items-center gap-4 sm:gap-5 text-xs text-slate-400">
                   <span>
                     Worlds Restored:{' '}
                     <strong className="font-mono tabular-nums text-slate-200">
@@ -862,11 +1006,18 @@ export default function App() {
                     </strong>
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>
-                    Kai Level:{' '}
-                    <strong className="font-mono tabular-nums text-emerald-300">
-                      {save.level}
-                    </strong>
+                  <span className="inline-flex items-center gap-1 text-slate-300">
+                    {account.role === 'owner' ? (
+                      <>
+                        <Crown className="w-3.5 h-3.5 text-amber-400" />
+                        <strong className="text-amber-300">Owner Verified</strong>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                        <strong className="text-emerald-300">Player Scanned</strong>
+                      </>
+                    )}
                   </span>
                   <span aria-hidden="true">·</span>
                   <button
@@ -963,6 +1114,10 @@ export default function App() {
           <WorldMapView
             save={save}
             onStartStage={(stage, speed) => launchStage(stage, Boolean(speed), null)}
+            onOpenWorld3D={() => {
+              sound.uiClick();
+              setScreen('OPEN_WORLD_3D');
+            }}
             onClaimMission={handleClaimMission}
             onChangeRenderMode={(mode) => {
               sound.uiClick();
@@ -981,6 +1136,7 @@ export default function App() {
             save={save}
             displayName={account.displayName}
             accountEmail={account.email}
+            accountRole={account.role}
             friendCode={account.friendCode}
             onSignOut={() => void signOut(auth)}
             onUpgradeSkill={handleUpgradeSkill}
@@ -1000,6 +1156,7 @@ export default function App() {
                 account.uid,
                 account.displayName,
                 account.friendCode,
+                account.role,
                 updated,
                 activeParty?.partyCode || '',
                 'Cloud Saved'
@@ -1065,6 +1222,62 @@ export default function App() {
       {screen === 'HELP_FEEDBACK' && (
         <main className="flex-1">
           <HelpFeedbackView uid={account.uid} displayName={account.displayName} />
+        </main>
+      )}
+
+      {screen === 'OWNER_CONSOLE' && account.role === 'owner' && (
+        <main className="flex-1">
+          <OwnerSecurityView
+            ownerUid={account.uid}
+            ownerName={account.displayName}
+            ownerEmail={account.email}
+            scanSummary={account.scanSummary}
+          />
+        </main>
+      )}
+
+      {screen === 'OPEN_WORLD_3D' && (
+        <main className="flex-1 flex flex-col justify-center">
+          <OpenWorld3DView
+            save={save}
+            displayName={account.displayName}
+            accountRole={account.role}
+            myUid={account.uid}
+            partyMembers={inPartyPlay ? partyMembers : undefined}
+            onPublishPartyState={inPartyPlay ? handlePublishPartyTelemetry : undefined}
+            onCollectReward={(shardsDelta, keyId, xpDelta) => {
+              setSave((prev) => {
+                const nextXp = prev.xp + (xpDelta || 0);
+                const nextKeys =
+                  keyId && !prev.collectedKeys.includes(keyId)
+                    ? [...prev.collectedKeys, keyId]
+                    : prev.collectedKeys;
+                return {
+                  ...prev,
+                  aetherShards: prev.aetherShards + shardsDelta,
+                  xp: nextXp,
+                  level: 1 + Math.floor(nextXp / 250),
+                  collectedKeys: nextKeys,
+                  lastSavedAt: new Date().toISOString(),
+                };
+              });
+            }}
+            onEnterBiomeStage={(stageId) => {
+              const found = STAGES.find((s) => s.id === stageId) || STAGES[0];
+              launchStage(found, false, null);
+            }}
+            onExitOpenWorld={() => {
+              setActivePartyRunId(0);
+              setScreen(activeParty ? 'SOCIAL_PARTY' : 'WORLD_MAP');
+            }}
+            onToggleMute={() =>
+              setSave((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, muted: !prev.settings.muted },
+              }))
+            }
+            onAntiCheatIncident={handleAntiCheatIncident}
+          />
         </main>
       )}
 
@@ -1140,6 +1353,7 @@ export default function App() {
               }
               onStageClear={handleStageClear}
               onGameOver={() => setScreen('GAME_OVER')}
+              onAntiCheatIncident={handleAntiCheatIncident}
             />
           ) : (
             <GameCanvas
@@ -1162,6 +1376,7 @@ export default function App() {
               }
               onStageClear={handleStageClear}
               onGameOver={() => setScreen('GAME_OVER')}
+              onAntiCheatIncident={handleAntiCheatIncident}
             />
           )}
 

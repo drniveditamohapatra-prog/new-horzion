@@ -26,20 +26,20 @@ interface HelpFeedbackViewProps {
 
 const HELP_TOPICS = [
   {
-    title: 'Player Accounts & Cloud Save',
-    body: 'Every player signs in with Google to unlock their Runner Callsign, unique Friend Code, and automatic cloud sync across devices.',
+    title: '3D Open World & Realistic Physics',
+    body: 'Roam all five biomes in one continuous 3D realm from Sanctuary Plaza. Drag on the canvas or press Q/R to orbit the camera, sprint with articulated procedural movement & spring-physics scarf, launch rolling energy orbs across slopes, catch updrafts, and step into Biome Gates to enter stages.',
+  },
+  {
+    title: 'Account Role Scanning & Anti-Cheat Shield',
+    body: 'Every Google login scans account verification status (Owner vs Player), signs saves against tampering, and monitors movement velocity, teleporting, clock drift, and impossible stage times in real time.',
   },
   {
     title: 'Friends, Parties & Spice Mutators',
-    body: 'Open Party & Friends to add teammates by Friend Code, chat in lobby rooms, pick a Spice Mutator (Turbo Overdrive, Shard Storm, Boss Blitz, Cosmic Low-G), and race together in 2D or 3D.',
-  },
-  {
-    title: 'Switching Between 2D & 3D Mode',
-    body: 'Use the 3D Mode button on the Title Menu, World Map, or top gameplay bar to play any of the 15 stages in real-time Three.js 3D without losing progress.',
+    body: 'Open Party & Friends to add teammates by Friend Code, chat in lobby rooms, pick a Spice Mutator (Turbo Overdrive, Shard Storm, Boss Blitz, Cosmic Low-G), and explore Open World or stages together in 2D or 3D.',
   },
   {
     title: 'Movement, Abilities & Combos',
-    body: 'Move with A/D or Arrow keys, double-jump/Air Boost with Space, Velocity Dash with Shift/K, Energy Spin with X/J, and unleash Aether Surge with Z/L. Chain pickups & defeats quickly to build Combo multipliers!',
+    body: 'Move with WASD or Arrow keys, double-jump/Air Boost with Space, Velocity Dash with Shift/K, Energy Spin with X/J, and unleash Aether Surge with Z/L. Chain pickups & defeats quickly to build Combo multipliers!',
   },
 ];
 

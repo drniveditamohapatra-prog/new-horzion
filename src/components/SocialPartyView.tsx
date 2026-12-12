@@ -256,10 +256,15 @@ export const SocialPartyView: React.FC<SocialPartyViewProps> = ({
   const isLeader = activeParty?.leaderUid === uid;
   const myMember = partyMembers.find((m) => m.uid === uid);
   const selectedPartyStage =
-    STAGES.find((s) => s.id === activeParty?.stageId) || STAGES[0];
+    activeParty?.stageId === 'open_world'
+      ? { id: 'open_world', name: '3D Open World Realm' }
+      : STAGES.find((s) => s.id === activeParty?.stageId) || STAGES[0];
   const activeMutator = getMutatorDef(activeParty?.mutator);
 
   const unlockedStagesForParty = STAGES.filter((s) => {
+    if (s.type === 'SECRET') {
+      return save.collectedKeys.length >= (s.unlockKeysRequired || 1);
+    }
     if (s.worldId === 1) return true;
     return Boolean(save.completedStages[`w${s.worldId - 1}_boss`]);
   });
@@ -580,6 +585,7 @@ export const SocialPartyView: React.FC<SocialPartyViewProps> = ({
                       }
                       className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white disabled:opacity-70"
                     >
+                      <option value="open_world">3D Open World Realm (Free-Roam Co-op)</option>
                       {unlockedStagesForParty.map((s) => (
                         <option key={s.id} value={s.id}>
                           World {s.worldId}: {s.name} ({s.type})
